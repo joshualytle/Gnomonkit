@@ -5,7 +5,8 @@
     python -m interjector block --session ID|latest --match RE "why"   refuse the next matching tool call
     python -m interjector hold  --session ID|latest "text"          don't let the turn end; continue with this
     python -m interjector watch [--session ID] [--once]             run the watcher's rules
-    python -m interjector board [--out FILE] [--watch N] [--json]   every open session on one page
+    python -m interjector board [--html [FILE]] [--watch N] [--json]   every open session on one page, with
+                                                                    the owner queue (--out is the same as --html)
 
 Notes written here are labelled as coming from the user when delivered. Run from the plugin folder
 (or with it on PYTHONPATH).
@@ -101,7 +102,8 @@ def parser() -> argparse.ArgumentParser:
     g = sub.add_parser("guesses", help="predict-then-confirm guesses paired with your replies (hit rate)")
     g.add_argument("--html", help="write a review page where you mark each guess Right or Wrong")
     bd = sub.add_parser("board", help="every open Claude Code session on one local page, waiting on you first")
-    bd.add_argument("--out", help="where to write the page (default: board.html in the Interjector's folder)")
+    bd.add_argument("--out", "--html", nargs="?", const="", metavar="PATH",
+                    help="where to write the page (default: board.html in the Interjector's folder)")
     bd.add_argument("--watch", type=float, metavar="N", help="rewrite the page every N seconds; it reloads itself")
     bd.add_argument("--json", action="store_true", help="print the board as JSON instead of writing the page")
     bd.add_argument("--all", action="store_true", help="also show empty sessions and finished, stopped subs")

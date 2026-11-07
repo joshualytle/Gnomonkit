@@ -170,6 +170,33 @@ def test_no_file_refuses_and_says_how_to_fix(projects):
     assert 'python "%s" grants add --from "%s" --to "%s" --actions spawn' % (
         ROOT / "plugins" / "core" / "gnomonkit.py", R(projects / "alpha"), R(projects / "beta")) in text
     assert "setup security" in text
+    # That path names one core version's folder, so the refusal says it goes stale and how to avoid that.
+    assert "stops working after core updates" in text and "install-launcher" in text
+
+
+def put_launcher(on_path: bool, monkeypatch) -> Path:
+    folder = Path(G.gnomonkit_home()) / "bin"
+    folder.mkdir(parents=True)
+    for n in G.LAUNCHER_FILES:
+        (folder / n).write_text("synthetic launcher\n", encoding="utf-8")
+    elsewhere = str(Path(G.gnomonkit_home()) / "elsewhere")
+    monkeypatch.setenv("PATH", os.pathsep.join([elsewhere, str(folder)] if on_path else [elsewhere]))
+    return folder
+
+
+def test_with_the_launcher_on_path_a_refusal_prints_plain_gnomonkit(projects, monkeypatch):
+    put_launcher(True, monkeypatch)
+    text = G.refusal_text(G.decide(projects / "alpha", projects / "beta", "spawn"))
+    assert '\n    gnomonkit grants add --from "%s"' % R(projects / "alpha") in text
+    assert "`gnomonkit setup security`" in text
+    assert "gnomonkit.py" not in text and "stops working after core updates" not in text
+
+
+def test_a_launcher_not_on_path_keeps_the_python_form(projects, monkeypatch):
+    put_launcher(False, monkeypatch)
+    assert not G.launcher_on_path()
+    text = G.refusal_text(G.decide(projects / "alpha", projects / "beta", "spawn"))
+    assert 'gnomonkit.py" grants add' in text and "stops working after core updates" in text
 
 
 BAD = {
@@ -785,3 +812,33 @@ def test_interjector_refuses_a_session_it_cannot_place(interjector, home, projec
     del entries[1]                                                # s1 is no longer in the session list
     assert cli.main(["say", "--session", "s1", "hi"]) == 2
     assert "unknown folder" in capsys.readouterr().err and inbox(store) == []
+
+
+def _extension(root, version, name="claude.exe"):
+    exe = root / ("anthropic.claude-code-%s-win32-x64" % version) / "resources" / "native-binary" / name
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def test_claude_falls_back_to_the_newest_vscode_extension(tmp_path, monkeypatch):
+    """No claude on PATH, only the VS Code extension: its own binary, newest version by number, not by text."""
+    monkeypatch.setattr(G.shutil, "which", lambda name: None)
+    monkeypatch.delenv("VSCODE_EXTENSIONS", raising=False)
+    assert G.claude_command() is None
+    ext = tmp_path / "home" / ".vscode" / "extensions"
+    _extension(ext, "2.1.99")
+    newest = _extension(ext, "2.1.316", name="claude")
+    (ext / "anthropic.claude-code-2.2.0-win32-x64").mkdir()      # a half-installed update: no binary yet
+    assert G.claude_command() == [newest]
+    custom = tmp_path / "custom-extensions"                       # VS Code's own --extensions-dir variable
+    monkeypatch.setenv("VSCODE_EXTENSIONS", str(custom))
+    chosen = _extension(custom, "3.0.1")
+    assert G.claude_command() == [chosen]
+
+
+def test_claude_on_path_wins_over_the_extension(tmp_path, monkeypatch):
+    _extension(tmp_path / "home" / ".vscode" / "extensions", "9.9.9")
+    monkeypatch.setattr(G.shutil, "which", lambda name: "/usr/local/bin/claude")
+    assert G.claude_command() == ["/usr/local/bin/claude"]

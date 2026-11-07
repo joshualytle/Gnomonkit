@@ -190,9 +190,9 @@ WORDING = {
         "sparing": "sparing (only for clearly parallel or very large work)", "normal": "normal",
         "liberal": "liberal (delegate searches and parallel work)"}),
     ("memory", "lessons"): ("Lessons from past sessions", {
-        "auto": "auto (on unless MemPalace is set up here)", "on": "on", "off": "off"}),
+        "auto": "auto (on unless a memory backend is set up here)", "on": "on", "off": "off"}),
     ("memory", "history"): ("Gnomonkit's own history index", {
-        "auto": "auto (on unless MemPalace is set up here)", "on": "on", "off": "off"}),
+        "auto": "auto (on unless a memory backend is set up here)", "on": "on", "off": "off"}),
 }
 
 
@@ -331,6 +331,29 @@ def build_context(personal: dict | None, machine: dict | None, detected: dict, r
     return ("\n".join(lines) + "\n\n" + "\n\n".join(notes)).rstrip()
 
 
+def tooling_note(cwd: str) -> str | None:
+    """The PROJECT TOOLING block: what the project's committed .claude/gnomonkit-skills.json declares
+    about its own tooling (work items, pull requests, commits, worktrees, package manager, tests, CI,
+    memory). Skills such as work-items, ship-through-prs and folder-placement give generic GitHub-shaped
+    steps; a project that works another way says so once, in that file, and this block puts it in front
+    of the agent at session start. The file is read by the skill router's own reader, so both see the
+    same thing; None when the project declares nothing."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from skill_router import project_tooling
+        tooling = project_tooling(cwd)
+    except Exception:  # noqa: BLE001 - an extra; the profile block still goes out
+        return None
+    if not tooling:
+        return None
+    return ("PROJECT TOOLING (declared in this project's .claude/gnomonkit-skills.json). Where a Gnomonkit skill "
+            "names a generic step (GitHub issues, `gh pr create`, Conventional Commits, a worktree folder), use "
+            "the project's own instead; the skill's other rules still apply:\n"
+            + "\n".join("  - %s: %s" % (k, v) for k, v in tooling.items()))
+
+
 # ---- first-run setup and the disclaimer ------------------------------------------------------
 def first_run(source, profile_exists: bool, remote: bool) -> tuple:
     """(notice for the agent or None, one profile-block line or None). Also records the plugin option
@@ -434,6 +457,7 @@ def main() -> int:
         except Exception:
             event = {}
         source = event.get("source") if isinstance(event, dict) else None
+        cwd = (event.get("cwd") if isinstance(event, dict) else None) or os.getcwd()
         os_name = detect_os()
         remote = bool(os.environ.get("CLAUDE_CODE_REMOTE"))
         machine = None if remote else read_toml(machine_path())
@@ -460,6 +484,9 @@ def main() -> int:
                 extra_lines.append(ack)
         except Exception:  # noqa: BLE001 - setup is an extra; the profile block still goes out
             pass
+        declared = tooling_note(cwd)
+        if declared:
+            extra_notes.append(declared)
         ctx = build_context(personal, machine, detected, remote, os.path.abspath(__file__),
                             extra_lines, extra_notes, ask_user=not os.environ.get("GNOMONKIT_NO_ONBOARDING"))
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))

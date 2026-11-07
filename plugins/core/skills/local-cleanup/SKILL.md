@@ -42,7 +42,9 @@ folders: a primary clone is removed by hand, after looking.
 
 Holding lives in `~/.gnomonkit/holding/<batch>/` (or `<drive>/.gnomonkit-holding/`
 for another drive). `local_cleanup.py list` shows it, `restore <batch> [name]`
-puts things back. **`purge --older-than 14 --apply` is the only permanent
+puts things back. The interjector's session cleanup (`dispatch.py close` and
+`sweep --apply`) moves a finished session's worktrees and scratch folders to
+the same place, so the same restore works for them. **`purge --older-than 14 --apply` is the only permanent
 delete**: run it when the user asks to reclaim the space, after showing its
 dry run.
 

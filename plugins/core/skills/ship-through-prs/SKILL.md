@@ -1,4 +1,5 @@
 ---
+name: ship-through-prs
 description: Activates before any commit or push, when choosing where work lands, adding a deploy script, handling a green open PR, or opening a PR on an unmerged one.
 ---
 
@@ -12,7 +13,8 @@ catch it, and the rollback is a second public deploy.
 
 ## The rule
 
-- **Feature branches: `claude/<description>`.** One arc per branch.
+- **Feature branches: `claude/<description>`** unless the project names its
+  own scheme. One arc per branch.
 - **Never commit or push directly to a protected/production branch.** Work
   lands through a PR whose preview build is the verification.
 - **Preflight before committing**, not five times across the session: the
@@ -21,11 +23,20 @@ catch it, and the rollback is a second public deploy.
   push-to-deploy pipeline is a footgun: running it ships an unreviewed build
   past the PR, and possibly to a stale target. If one exists, delete it rather
   than documenting around it.
-- **Conventional Commits**; body explains the *why*, since the diff already
-  shows the what.
+- **The project's commit convention, else Conventional Commits**; body
+  explains the *why*, since the diff already shows the what.
 
 The project's `CLAUDE.md` carries the parameters — which branch is protected,
 what the preflight command is, and what a push actually triggers.
+
+**The project's own tooling wins over the steps here.** The `gh` commands and
+the branch and commit formats in this skill are examples for a GitHub
+repository with no tooling of its own. A project that declares `pull_requests`,
+`commits` or `branches` in the `tooling` table of its committed
+`.claude/gnomonkit-skills.json` (shown at session start under PROJECT TOOLING,
+and beside this skill's suggestion) uses those: its PR command may apply branch
+rules or checks the generic route does not. The rules themselves still hold:
+nothing straight to the deploy branch, merge when green, no stacking.
 
 ## Merge your own PR when it is green; never stack on an unmerged one
 

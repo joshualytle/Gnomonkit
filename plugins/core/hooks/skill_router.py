@@ -54,6 +54,23 @@ STATE_DIR = os.environ.get("GNOMONKIT_ROUTER_STATE_DIR") or os.path.join(
     os.path.expanduser("~"), ".claude", "skill-router")
 
 
+# An overlay skill with a core skill's name wins: name it instead of core's. Fails open (no shadows).
+CORE = os.path.dirname(HERE)
+
+
+def _shadows() -> dict:
+    """{bare skill name: "<overlay plugin>:<name>"} for the overlay skills that share a core skill's name."""
+    try:
+        if CORE not in sys.path:
+            sys.path.append(CORE)
+        from gnomonkit_cmds import _shadow as S
+        root = S.overlay_for_hooks()
+        pname = S.overlay_plugin_name(root) if root else ""
+        return {n: "%s:%s" % (pname, n) for n in S.shadow_names(root)}
+    except Exception:  # noqa: BLE001 - a suggestion is never worth a failure
+        return {}
+
+
 def _plugin_name() -> str:
     """The owning plugin's name, so each plugin that ships this router keeps its own state file.
 
@@ -156,6 +173,113 @@ def branch_of(cwd: str) -> str:
             return ""
         d = up
     return ""
+
+
+OVERRIDES = os.path.join(".claude", "gnomonkit-skills.json")
+
+
+def project_file(cwd: str) -> dict:
+    """The project's committed .claude/gnomonkit-skills.json as a dict; {} when none or malformed.
+
+    Found by walking up from `cwd` to the repository root (the folder holding .git) and no further,
+    so a parent folder's file never leaks into a nested repository. Outside a repository only `cwd`
+    itself is read. The first file found wins, even a broken one (a broken file is no settings, not
+    a reason to read a parent's).
+    """
+    d = os.path.abspath(cwd) if cwd else ""
+    while d:
+        try:
+            with open(os.path.join(d, OVERRIDES), encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except OSError:
+            pass
+        except ValueError:
+            return {}
+        up = os.path.dirname(d)
+        if os.path.exists(os.path.join(d, ".git")) or up == d:
+            return {}
+        d = up
+    return {}
+
+
+def project_overrides(cwd: str, data: dict | None = None) -> dict:
+    """The project's own say over central skills: {lower-case skill name: "off" or a pointer}.
+
+    A project may override a central rule (central-rules-sync), but prose in CLAUDE.md is invisible
+    to this hook, so it kept suggesting a skill the project had replaced. The machine-readable form
+    is the "skills" table of .claude/gnomonkit-skills.json, committed with the project:
+
+        {"skills": {"copy-discipline": "off", "core:diff-review": "see docs/REVIEW.md"}}
+
+    Anything unreadable or malformed counts as no overrides.
+    """
+    skills = (project_file(cwd) if data is None else data).get("skills") or {}
+    if not isinstance(skills, dict):
+        return {}
+    return {str(k).strip().lower(): ("off" if v is False else str(v).strip())
+            for k, v in skills.items() if v is not None}
+
+
+# What a project may declare about its own tooling, and the skills whose generic steps each entry
+# replaces. Keys outside this table are still shown at session start; only these ride on a suggestion.
+TOOLING_KEYS = {
+    "work_items": ("work-items", "session-close"),
+    "pull_requests": ("ship-through-prs", "merge-guidance", "stacked-pr-conflicts"),
+    "commits": ("ship-through-prs", "diff-review"),
+    "branches": ("ship-through-prs",),
+    "worktrees": ("folder-placement", "local-cleanup"),
+    "scratch": ("folder-placement",),
+    "package_manager": ("package-manager-pinning", "update-discipline"),
+    "tests": ("verify-before-asserting", "agent-shell-traps"),
+    "ci": ("preemptive-env-audit", "ship-through-prs"),
+    "contributors": ("central-rules-sync", "claude-project-format"),
+    "memory": ("history-recall",),
+}
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def project_tooling(cwd: str, data: dict | None = None) -> dict:
+    """The tooling the project declares: {key: one line of text}, from the "tooling" table.
+
+        {"tooling": {"work_items": "Azure Boards; read one with `az boards work-item show --id N`",
+                     "pull_requests": "`make pr`", "commits": "type(scope): subject"}}
+
+    A project that tracks work, opens pull requests or makes worktrees its own way says so here, and
+    the skills follow it instead of their generic GitHub steps. Values are text (a command, a
+    convention, a pointer to a doc); anything else, an empty value or one with control characters
+    is left out, each is cut to 300 characters, and at most 20 keys are read.
+    """
+    t = (project_file(cwd) if data is None else data).get("tooling") or {}
+    if not isinstance(t, dict):
+        return {}
+    out = {}
+    for k, v in list(t.items())[:20]:
+        k = str(k).strip().lower()
+        if not isinstance(v, str) or not k or _CTRL.search(k) or _CTRL.search(v) or not v.strip():
+            continue
+        out[k[:40]] = v.strip()[:300]
+    return out
+
+
+def tooling_for(tooling: dict, skill: str) -> list:
+    """The declared entries that replace `skill`'s generic steps, as "key: value" strings."""
+    bare = skill.split(":", 1)[-1]
+    return [f"{k}: {v}" for k, v in tooling.items() if bare in TOOLING_KEYS.get(k, ())]
+
+
+def override_for(overrides: dict, skill: str, plugin: str) -> str:
+    """The project's entry for `skill`, by its bare or plugin-qualified name; "" when none."""
+    names = [skill] if ":" in skill else [f"{plugin}:{skill}", skill]
+    for n in names:
+        v = overrides.get(n.lower())
+        if v:
+            return v
+    return ""
+
+
+def _is_off(value: str) -> bool:
+    return value.lower() in ("off", "disabled", "false", "no")
 
 
 # A command QUOTED inside echo/printf/grep is being displayed, not run. The
@@ -327,6 +451,10 @@ PHRASING = {
              "this session), check what you JUST DID against it, and correct "
              "it now if it applies:"),
 }
+DECLARED = ("this project declares its own tooling for this (.claude/gnomonkit-skills.json); "
+            "use it instead of the skill's generic steps:")
+OVERRIDDEN = ("This project overrides the central skill for this step (.claude/gnomonkit-skills.json); "
+              "follow its guidance instead:")
 
 
 def main() -> int:
@@ -352,11 +480,20 @@ def main() -> int:
     if not command and not path:
         return 0
 
+    plugin = _plugin_name()
     hits = match(load_rules(), tool, command, path, cwd)
+    # THE PROJECT HAS THE LAST WORD. A skill it turned off is not suggested at all; one it replaced
+    # is answered with its own pointer instead of a load ask.
+    pdata = project_file(cwd) if hits else {}
+    ov = project_overrides(cwd, pdata)
+    said = {r["skill"]: override_for(ov, r["skill"], plugin) for r in hits}
+    hits = [r for r in hits if not _is_off(said[r["skill"]])]
     fresh = [r for r in hits
              if not _already_fired(session, r["skill"], phase)]
     if not fresh:
         return 0
+    redirected = [r for r in fresh if said[r["skill"]]]
+    fresh = [r for r in fresh if not said[r["skill"]]]
 
     # RELATED SKILLS RIDE ON THE TRIGGER, never on a search. Routing to a skill
     # from a free-text request is unreliable; this path is a deterministic path or
@@ -364,8 +501,9 @@ def main() -> int:
     # to be relevant to it. Attaching them here gets the reach across groups
     # that no router achieved, without inheriting the router's error rate.
     rel = _relations()
+    tooling = project_tooling(cwd, pdata)
+    shadows = _shadows()
 
-    plugin = _plugin_name()
     lines = []
     for r in fresh:
         say = " ".join((r.get("say") or "").split())
@@ -373,13 +511,28 @@ def main() -> int:
         # another plugin's skill keeps its own name, and the mark tells the effectiveness report whose rule it was
         own = ":" not in r["skill"]
         name = f"{plugin}:{r['skill']}" if own else r["skill"]
+        shadow = shadows.get(r["skill"]) if own and plugin == "core" else None
+        if shadow:
+            name = shadow
         lines.append(f"  skill: {name}" if own else f"  skill: {name}  (router: {plugin})")
+        if shadow:
+            lines.append(f"    (your overlay's version of core:{r['skill']}; load this one, not core's)")
         lines.append(f"    {say}")
         lines.append(f"    its stated trigger: {when}")
         also = [x for x in (rel.get(r["skill"]) or [])][:3]
         if also:
             lines.append(f"    often needed alongside: {', '.join(also)}")
-    body = PHRASING[phase] + "\n" + "\n".join(lines)
+        # The project's declared tooling wins over the skill's generic (GitHub-shaped) steps.
+        declared = tooling_for(tooling, r["skill"])
+        if declared:
+            lines.append(f"    {DECLARED}")
+            lines += [f"      {x}" for x in declared]
+    parts = [PHRASING[phase] + "\n" + "\n".join(lines)] if lines else []
+    if redirected:
+        parts.append(OVERRIDDEN + "\n" + "\n".join(
+            f"  {r['skill'] if ':' in r['skill'] else plugin + ':' + r['skill']}: {said[r['skill']]}"
+            for r in redirected))
+    body = "\n".join(parts)
 
     # NO permissionDecision. "allow" at PreToolUse skips the permission prompt,
     # so a suggestion hook that sent it approved every Write, Edit and shell

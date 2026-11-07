@@ -236,6 +236,25 @@ def repo_root_of(path) -> str | None:
         p = parent
 
 
+def main_checkout(root) -> str | None:
+    """The main checkout a linked worktree at `root` was made from (its git folder's commondir, when that is
+    a `.git` folder), else None: `root` is a main checkout, a submodule or not a repository."""
+    gdir = git_dir(root)
+    try:
+        with open(os.path.join(gdir, "commondir"), encoding="utf-8") as fh:
+            common = fh.read().strip()
+    except (OSError, TypeError):
+        return None
+    if not common:
+        return None
+    common = os.path.normpath(common if os.path.isabs(common) else os.path.join(gdir, common))
+    main = os.path.dirname(common)
+    if os.path.basename(common).lower() != ".git" or not os.path.isdir(main):
+        return None
+    main = G.resolve(main)
+    return None if G.norm(main) == G.norm(str(root)) else main
+
+
 def _config_file(gdir: str) -> str:
     """The config a worktree shares with its main repository (commondir), else the git folder's own."""
     try:
@@ -559,9 +578,10 @@ def is_trusted(projects: dict, folder, index: dict | None = None, resolved: bool
 
 def trust_state(folder, cfg: ClaudeConfig | None = None):
     """True when Claude Code would treat `folder` as trusted, False when not, None when its file can't be
-    read. Inside a repository only the repository root's own entry counts; outside one, the folder's or a
-    parent's, up to the first folder holding a `.git` (one git can't read still answers for itself). A hint:
-    the file is Claude Code's, not a contract."""
+    read. Inside a repository only the repository root's own entry counts, and for a linked worktree its main
+    checkout's too: Claude Code keeps one project per repository and never asks again inside its worktrees.
+    Outside one, the folder's or a parent's, up to the first folder holding a `.git` (one git can't read
+    still answers for itself). A hint: the file is Claude Code's, not a contract."""
     cfg = cfg if cfg is not None else read_claude_config()
     if not cfg.ok:
         return None
@@ -569,7 +589,8 @@ def trust_state(folder, cfg: ClaudeConfig | None = None):
     index = key_index(projects)
     root = repo_root_of(folder)
     if root:
-        return is_trusted(projects, root, index)
+        main = main_checkout(root)
+        return is_trusted(projects, root, index) or bool(main and is_trusted(projects, main, index))
     p = G.resolve(folder)
     while True:
         if is_trusted(projects, p, index):

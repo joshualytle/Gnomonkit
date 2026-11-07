@@ -16,7 +16,7 @@ session's next step. It also stops Claude from asking you something your own his
 | **comment** | a note added to Claude's context, labelled with who sent it | before or after the next tool call |
 | **block** | the next tool call matching a pattern is refused, with your reason | when that call is attempted |
 | **hold** | Claude may not end its turn; it continues with your note | when it tries to stop (once per turn) |
-| **predict-then-confirm** | before a question reaches you, your history is searched; if it has an answer, Claude is told to act on it or ask as a guess naming it | at AskUserQuestion, and when a reply ends with a question |
+| **predict-then-confirm** | before a question reaches you, your history is searched; if it has an answer, Claude is told to act on it or ask as a guess naming it. A result that holds none of the question's own words (it matched only the turn's task) is dropped. A question about what a name or term means ("what does X stand for?", "who is X?") is searched as that term alone first. Results that are agents talking to each other (a sub-agent hand-back, a message from another session, a hook's feedback echoed back) are dropped before anything is judged or quoted. A history source that fails (timeout, non-zero exit, won't start) is logged and Claude is told once per session that questions are not being checked; the turn is never held for it | at AskUserQuestion, and when a reply hands the turn back with a question or a waiting line ("tell me", "unless you"); a closer like "let me know", or a list of what is waiting on you, counts only when the reply also asks you something; a go-ahead line (Reply "go" and I'll start it) never does |
 | **reply check** | a final reply that reads as a report (30+ lines, or a list of decisions for you) in a turn that published no page is held once, pointing Claude at core's report-pages skill; a reply that is mostly a fenced note is left alone. `GNOMONKIT_REPLY_CHECK=off` turns it off | when it tries to stop (once per turn) |
 
 Notes land at the next tool boundary. A tool that is already running is never cut short; to stop a
@@ -173,8 +173,11 @@ line, "2 empty tabs: close them in your IDE".
 Sessions come from `claude agents --json --all`, the supported way to read session state from outside
 Claude Code, so terminal, VS Code and background sessions all appear. Git adds the rest. Last activity
 is the Interjector's own event log time for that session; under `--watch` it is also when the state
-last changed. If `claude` is not on the PATH (or fails), the page says so instead of crashing;
-`GNOMONKIT_CLAUDE_CMD` (a JSON list) points it at a different executable.
+last changed. If `claude` is not on the PATH, the board and session dispatch use the CLI that the
+Claude Code VS Code extension ships (`resources/native-binary` in the newest
+`anthropic.claude-code-*` folder under `~/.vscode/extensions`, or under `VSCODE_EXTENSIONS` when set),
+and dispatch names the path it used. If neither exists (or the CLI fails), the page says so instead
+of crashing. `GNOMONKIT_CLAUDE_CMD` (a JSON list) points both at a different executable.
 
 ## Dispatch sessions from the one you are in
 
@@ -184,6 +187,10 @@ projects from one conversation, including from your phone through Remote Control
 
 ```text
 python dispatch.py list                                            # open sessions by project, primary first
+python dispatch.py board                                           # one screen: needs you, working, review, handoffs (or: status)
+python dispatch.py adopt <session-id>                              # move an idle VS Code-tab session into the background
+python dispatch.py pin <id>                                        # keep a background session in agent view (unpin <id> undoes it)
+python dispatch.py attach <id>                                     # claude attach, for a background session
 python dispatch.py spawn shop --task "fix checkout totals" --prompt "..."     # or --prompt-file F
 python dispatch.py handoff shop --task "finish export" --file handoff.md --retire <id>
 python dispatch.py stop <id>                                       # claude stop, after the grant check
@@ -256,6 +263,9 @@ Two separate permissions, both yours to give (see
   marked as untrusted data. Once the session has started, the item gets a comment naming it; a
   handoff's comment carries the handoff text. A closed or unreadable item starts nothing. With
   `--work`, `--task` is optional: the item's title names the session.
+- **Without `--work`**, spawn and handoff still start the session but print a warning: nothing on
+  GitHub says the task was asked for, with the `gnomonkit work new` command to file it. Pass
+  `--no-work "reason"` for a genuinely one-off sub; the warning goes and the reason is shown.
 
 ### Roles: one primary per project, subs that stop when finished
 
@@ -284,8 +294,9 @@ Two separate permissions, both yours to give (see
   or you type into it), it is recorded as a tab: no background slot, the watcher leaves it
   running, and a handoff retires it without stopping it. The stop is
   checked against your grants when the primary starts; refused, it keeps running and dispatch says
-  how to attach. With `primary_client = "terminal"` no watcher runs. A background session gets
-  Remote Control like any other when `remoteControlAtStartup` is on;
+  how to attach. With `primary_client = "terminal"` no watcher runs: the primary keeps running with
+  Remote Control (whatever `remoteControlAtStartup` says) and is pinned in agent view. Otherwise a
+  background session gets Remote Control like any other when `remoteControlAtStartup` is on;
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` turns Remote Control off for every session.
 - **A primary in a VS Code tab, usable from the tab and the phone with nothing to press.** Wherever
   the `code` command is found (`primary_client = "any"`, the default, or `"vscode"`), dispatch runs
@@ -314,8 +325,24 @@ Two separate permissions, both yours to give (see
   (SendMessage) that reaches a sub after it reported done takes the done back, so a follow-up runs
   as long as it needs; the sub reports done again when it is through. Only a sub dispatch started in
   the background is ever stopped: never an interactive session, a primary, a busy session or one
-  waiting on you. Nothing is deleted (no transcript, worktree or file). Each stop is the grants action
-  `stop` and is written to the audit log.
+  waiting on you. What it leaves behind is up to `cleanup` (see [session cleanup](#session-cleanup));
+  by default nothing is deleted. Each stop is the grants action `stop` and is written to the audit log.
+- **After a restart.** A restart or sign-out ends every `claude --bg` session; Claude Code's daemon
+  keeps its sessions across its own restarts but not across a reboot. `dispatch.py revive` resumes the
+  ones dispatch started that it ended: still live by the records (not done, merged, stopped, retired,
+  or a tab), no process now, and mid-turn or waiting on you when the computer went down (or marked
+  failed by the daemon when it first started again). Each is resumed from its own folder with
+  `claude --bg --resume <id>` (and `--remote-control` when that setting is on), after the same checks
+  as a spawn there: the trust level, your grants (asked as the session that started it), Claude
+  Code's folder trust, and the cap. Its brief says the computer restarted, that anything it had running
+  is gone, and, if it was waiting on you, to say again what it needs. The Interjector's `watch` loop
+  runs it once when it starts, so a watcher started at logon covers it. On Windows,
+  `dispatch.py revive --install` also registers a Scheduled Task, "Gnomonkit Dispatch Revive", that
+  runs it hidden a minute after each logon (`--uninstall` removes it; `--dry-run` shows the
+  PowerShell). Runs are idempotent: a session already running, or already resumed after this restart,
+  is left alone, and a lock keeps two runs apart. Each resume is written to the audit log and `list`
+  shows the last run's result for a day; a resume that fails or is refused runs `alert_command`.
+  `revive --dry-run --all` shows what a run would do and why each session is left alone.
 - **One session per name.** If a session of the same project already holds the title, a stopped one
   is resumed with the new brief (`claude --bg --resume <id>`, from that session's own folder, and
   asked of that folder's grants) and a running one is refused (resuming a running session would start
@@ -333,15 +360,115 @@ Records live in `~/.gnomonkit/dispatch/roles.json`; a copy that can't be parsed 
 | Setting | Variable | Default | Meaning |
 |---|---|---|---|
 | `[dispatch] auto_stop` | `GNOMONKIT_DISPATCH_AUTO_STOP` | `true` | stop finished subs on their own (`stop-finished` still works when off) |
+| `[dispatch] revive` | `GNOMONKIT_DISPATCH_REVIVE` | `true` | after a restart or sign-out, resume the background sessions dispatch started that it ended (see **After a restart**) |
+| `[dispatch] alert_command` | `GNOMONKIT_DISPATCH_ALERT_COMMAND` (a JSON list) | none | a command, as a list, run with the message on stdin when a resume after a restart fails or is refused (wire it to your issue tracker or chat) |
+| `[dispatch] backends` | `GNOMONKIT_DISPATCH_BACKENDS` (a JSON list) | none | extra session backends whose sessions `list` and the board show beside Claude Code's: `["beluga"]` reads Beluga's workspaces read-only (`beluga_home` / `GNOMONKIT_DISPATCH_BELUGA_HOME`, else `$BELUGA_HOME`, else `~/.beluga`). `stop` on such a session is refused with a pointer to where to do it. See [docs/BELUGA.md](../../docs/BELUGA.md) |
+| `[[dispatch.hosts]]` | `GNOMONKIT_DISPATCH_HOSTS` (a JSON list) | none | your other machines: `name`, `ssh` (`user@host` or `ssh -p N user@host`), `dispatch` (the command that runs dispatch there), optional `claude`, `start`, `shell`. `--host NAME` runs spawn, handoff, stop and revive there over ssh; `list` and the board merge every host. See [docs/MULTI-HOST.md](../../docs/MULTI-HOST.md) |
 | `[dispatch] stop_timeout_minutes` | `GNOMONKIT_DISPATCH_STOP_TIMEOUT_MINUTES` | `15` | how long the watcher waits for a primary's turn to end (at most 1440, a day) |
-| `[dispatch] primary_client` | `GNOMONKIT_DISPATCH_PRIMARY_CLIENT` | `"any"` | how a primary opens: `"terminal"` a background process, always on the phone with Remote Control, joined at the desk from its claude.ai/code link or `claude attach` (never the VS Code list: a second process on it exits); `"vscode"` a VS Code tab, on the phone only while VS Code has it open; `"any"` a tab where the `code` command is found, else terminal. `gnomonkit setup remote on` sets `"terminal"` |
+| `[dispatch] primary_client` | `GNOMONKIT_DISPATCH_PRIMARY_CLIENT` | `"any"` | how a primary opens: `"terminal"` a background process, always on the phone with Remote Control, joined at the desk from its claude.ai/code link or `claude attach` (in VS Code, its integrated terminal; never the VS Code list: a second process on it exits); `"vscode"` a VS Code tab, on the phone only while VS Code has it open; `"any"` a tab where the `code` command is found, else terminal. `"terminal"` is also the opt-in agent-view mode: primaries are pinned there, and `board`, `adopt`, `pin` and `attach` run everything from `claude agents` (see [two routes](#two-routes-vs-code-tabs-or-agent-view)). `gnomonkit setup remote on` sets `"terminal"` |
 | `[dispatch] tab_seconds` | `GNOMONKIT_DISPATCH_TAB_SECONDS` | `20` | how long dispatch waits for a tab primary's own process after the extension's link (0 to 300; 0 = not at all) |
 | `[dispatch] primary_model` | `GNOMONKIT_DISPATCH_PRIMARY_MODEL` | `""` | model a primary starts on (an alias such as `opus`, or a model id); `""` uses your own default |
 | `[dispatch] primary_effort` | `GNOMONKIT_DISPATCH_PRIMARY_EFFORT` | `"medium"` | effort a primary starts at: `low`, `medium`, `high`, `xhigh`, `max`, or `""` for your own default |
 | `[dispatch] sub_model` | `GNOMONKIT_DISPATCH_SUB_MODEL` | `"sonnet"` | model a sub starts on |
 | `[dispatch] sub_effort` | `GNOMONKIT_DISPATCH_SUB_EFFORT` | `"medium"` | effort a sub starts at |
+| `[dispatch] cleanup` | `GNOMONKIT_DISPATCH_CLEANUP` | `"off"` | what happens to what a sub leaves once it settles: `"off"` records it only, `"safe"` removes the SAFE part and hands off the unfinished, `"ask"` records it for you to approve (see [session cleanup](#session-cleanup)) |
+| `[dispatch] cleanup_threshold` | `GNOMONKIT_DISPATCH_CLEANUP_THRESHOLD` | `3` | a session start says "N leftovers: run dispatch sweep", at most once a day, when more SAFE leftovers than this are recorded |
+| `[dispatch] worktrees_root` | `GNOMONKIT_DISPATCH_WORKTREES_ROOT` | the projects root | a folder `sweep` also searches for worktrees (`<repo>.worktrees/<name>`, `<repo>/.claude/worktrees/<name>`, or worktrees directly in it) |
+| `[dispatch] archive_after_days` | `GNOMONKIT_DISPATCH_ARCHIVE_AFTER_DAYS` | `0` (off) | the age, in days, at which `sweep` and `archive` take a finished dispatch-started session out of the session list (see [archiving old sessions](#archiving-old-sessions)) |
+| `[dispatch] board_token` | `GNOMONKIT_DISPATCH_BOARD_TOKEN` | generated on first run | the token `board --serve` requires on every request (16 or more letters, digits, `-` or `_`); unset, one is generated and kept in `board_token` in the Interjector's folder (see [docs/WHAT-NEEDS-YOU.md](../../docs/WHAT-NEEDS-YOU.md#the-board-server)) |
 
 `spawn` and `handoff` take `--model` and `--effort` for one call; they win over these settings.
+
+### Two routes: VS Code tabs or agent view
+
+VS Code tabs stay the default. If you run many sessions, set `primary_client = "terminal"` (onboarding
+offers it) and run everything from agent view (`claude agents`) instead. Nothing changes for anyone
+who has not set it.
+
+| | VS Code route (default) | Agent view (`primary_client = "terminal"`) |
+|---|---|---|
+| a primary is | a VS Code tab | a background session with Remote Control, pinned in agent view |
+| see everything | `list`, `board` | `board`, or `claude agents` |
+| open one | its tab | `dispatch attach <id>` / `claude attach <id>`, its claude.ai/code link, or the phone |
+| reply | type in the tab | agent view's peek panel (Space on its row, type, Enter), attach and type, or the phone |
+| stop | `stop <id>` | `stop <id>` (the conversation is kept; `claude attach` reopens it) |
+| move a tab over | - | `adopt <session-id>`: an idle tab resumes as a pinned background session; close its old window |
+| move back to VS Code | - | `handoff PROJECT --client vscode --retire <id>` (no tab can resume an ex-background session, so a fresh tab takes over with a handoff) |
+| interjector, handoffs, sweep, close | as documented | the same |
+
+Phone titles lead with the role: a session dispatch puts on Remote Control is listed as `★ <project>` (the primary)
+or `<project> › <task>` (a sub), since the Claude mobile app shows nothing else; session names keep the
+naming scheme. A retired primary still running keeps its old title (the CLI cannot rename it), so the
+handoff says which to ignore, and `list` and `board` warn about a primary without the `★` until its
+next handoff.
+
+Claude Code has no flag for pinning, so `pin` adds the job id to agent view's own pins file under its
+lock and leaves a file it does not recognise alone (pin from agent view then). When `claude agents`
+cannot be read, `list` and `board` show dispatch's own records with the state unknown and stop
+nothing; `sweep` and `close` refuse until it can be read.
+
+### Session cleanup
+
+What a sub made gets its session id. After any Bash command that runs `git worktree add`, the
+PostToolUse hook labels the worktrees made in the last 15 minutes that have no label
+(`gnomonkit-session.json` in the worktree's git admin folder, `.git/worktrees/<name>/`, so it never
+shows as a change); `dispatch.py label <worktree> --session <id>` does it by hand. Core's
+`make_scratch.py` writes the session (`--session`, default this session's id) into the scratch
+folder's `.gnomonkit-made.json`.
+
+`dispatch.py close <id or title>` stops a sub and sorts what it left:
+
+| Class | What | Done with it |
+|---|---|---|
+| SAFE | the sub, once settled or closed by name; a labelled worktree that is clean, every commit on the target branch (origin's default branch, fetched first; `git cherry` shows no `+`); its local branch after the same check; its remote branch when its pull request merged; its labelled scratch folders; `~/.gnomonkit/interjector/<session id>` | stopped with `claude stop`; folders moved to the holding area (`local_cleanup.py list` and `restore <batch>` put them back), then `git worktree prune`; branches deleted; every action in the audit log |
+| HAND OFF | a dirty or unmerged worktree, an open pull request, a sub that stopped before it reported done | kept; a brief (what, worktree, branch, last commit, pull request) written to `~/.gnomonkit/dispatch/handoffs/` and given to the project's running primary as an interjector note (the grants action `message`), or recorded as pending and shown to the project's next session that is not a sub at SessionStart. `handoffs.json` keeps each item from being handed over twice |
+| HANDED OFF | a HAND OFF item an earlier run already handed over | kept; listed with where it went |
+| REVIEW | anything of a primary, an interactive tab, a busy session or one waiting on you; a running session a sweep did not name (one the session list shows with a process, idle or marked `done` included); one whose transcript or notes changed in the last 15 minutes; a worktree no recorded session claims; anything git could not read | kept and listed |
+
+Each check is made again just before its action, and a stop that fails blocks the rest. Transcripts
+are never touched. `close --dry-run` shows the plan.
+
+`dispatch.py sweep` applies the same rules to every session in `roles.json`, the worktrees of their
+repositories and under `worktrees_root`, and expired scratch folders (SAFE unless their session is a
+primary or still runs). It is a dry run that numbers each item with the command to act on it alone;
+`--apply` acts on SAFE and hands off the rest, `--only <id>` (repeatable) on the ones named. Each
+sweep records what is left in `~/.gnomonkit/dispatch/leftovers.json`; the watch loop refreshes it
+every six hours without fetching, and a session start reads it for the nudge (two small files and a local
+`git rev-parse` for the folder's repository; no network).
+
+### Archiving old sessions
+
+`list` and the board hide a finished sub, but the session stays in `claude agents` for good, so the
+list grows without bound. `dispatch.py archive` takes the old ones out of it with `claude rm`. A session
+qualifies only when all of these hold:
+
+- dispatch started it (it is in `roles.json`) as a background session; a tab, or a session you opened
+  yourself, never qualifies;
+- nothing runs it (no process, not busy, not waiting on you);
+- it finished: a sub that ran `done` or whose pull request merged, or a primary a handoff retired;
+- it finished at least `--older-than` days ago, read from the record's own end time (a record without
+  one is kept);
+- the cleanup rules find no unfinished work for it (an unmerged worktree, an open pull request, a sub
+  that stopped before it reported done).
+
+It is a dry run that prints a count (`3 would be archived, 12 kept`); `--all` lists the kept ones with
+the reason, `--apply` acts, `--only <id>` (repeatable) acts on the ones named. Each removal asks the same
+grant check as a park, first copies the session's transcript to `~/.gnomonkit/dispatch/archive/`, and goes
+to the audit log. `claude rm` also removes a worktree when Claude Code finds that safe; run `sweep` first
+so SAFE leftovers are dealt with by the rules above.
+
+The age is `--older-than DAYS`, else `[dispatch] archive_after_days` (env
+`GNOMONKIT_DISPATCH_ARCHIVE_AFTER_DAYS`, default `0` = off, at most 3650), else 14 for the command. When
+the setting is above 0, `sweep` archives after its own pass (and counts what it would, in a dry run), so
+a scheduled `sweep --apply` or one at session close keeps the list short.
+
+### Plans
+
+`dispatch plan show|tick|revive` and `board --plans` schedule the milestones of a core plan (`gnomonkit work
+plan`): blockers, `touches` overlap and a cap (`plan_cap`, default 3) are enforced for `spawn --work`, with
+`--ignore-plan WHY` to override. Settings: `plan_cap`, and `plan_projects` (projects whose plans the board
+and `revive` include without a flag). A stalled plan is rescued one rung per `revive --plans`, at least ten
+minutes apart: send it on, a fresh session, then the owner. Idea from Beluga, see `docs/CREDITS.md`.
 
 ## History for predict-then-confirm
 
@@ -361,6 +488,13 @@ With no source (no setting and no discovery file), questions go through untouche
 steps in when history has something to say. What history returns is handed to Claude fenced as quoted past text (data, not
 instructions), with any Interjector-label lookalikes neutralised. Every search is logged
 (`guesses.jsonl`) so you can measure how often history already had the answer.
+
+A source that times out, cannot start or exits non-zero is a failure, not "nothing found" (exit 1
+with nothing on stderr is read as grep's "no match"). Each failure is logged to `events.jsonl` as
+`HistorySearchFailed` with a short reason; the first in a session also reaches Claude as one line of
+context at its next tool call ("history search failed: ...; questions are not being checked against
+history"), so a broken source gets noticed. The question itself goes through: a failure never holds
+or denies anything.
 
 ## Where things live
 

@@ -13,7 +13,8 @@ so nothing here starts a process or imports a large module at import time.
     atomic_write, ensure_dir                 same-folder temp file + os.replace; 0600 files, 0700 folders
     command_modules()                        the subcommand modules gnomonkit.py registers
     machine_kind(), is_personal_machine()    personal | work | unknown (treated as work), from machine.toml
-    mempalace_status(cwd, refresh)           {"installed", "mcp", "where"}: MemPalace set up here? cached 1 h
+    mempalace_status(cwd, refresh)           {"installed", "mcp", "where", "backends"}: MemPalace, or a tool
+                                             named in memory.backends, set up here? cached 1 h
     memory_feature(key, env, cwd)            (on, why) for memory.history / memory.lessons: on, off or auto
 
 Precedence for a setting that is also a plugin option (context_budget, max_compactions, scratch_root,
@@ -33,7 +34,7 @@ DISCLAIMER_VERSION = "1"   # bump only when DISCLAIMER.md changes in substance: 
 DISCLAIMER_URL = "https://github.com/joshualytle/Gnomonkit/blob/main/DISCLAIMER.md"
 MAX_OFFERS = 2             # first-run setup is offered at this many session starts, then one line
 MACHINE_KINDS = ("personal", "work", "unknown")   # unknown: the user would rather not say; treated as work
-MEMORY_MODES = ("auto", "on", "off")   # memory.history, memory.lessons; auto: off when MemPalace is set up here
+MEMORY_MODES = ("auto", "on", "off")   # memory.history, memory.lessons; auto: off when a memory backend is set up
 
 
 def gnomonkit_home() -> str:
@@ -479,7 +480,7 @@ def dumps(data: dict, layout=(), header: str = "") -> str:
 
 # ---- the personal profile schema ---------------------------------------------------------------
 class Setting:
-    """One key of the profile. kind: choice | int | number | bool | list | text | path | repo.
+    """One key of the profile. kind: choice | int | number | bool | list | text | path | repo | tracker (a repo, or an Azure DevOps project).
     store: where `gnomonkit profile set` writes it (personal | machine | subscription).
     option: the plugin option that, when set, wins over the profile (CLAUDE_PLUGIN_OPTION_<option>,
     then GNOMONKIT_<option>)."""
@@ -526,8 +527,8 @@ SCHEMA = (
     Setting("delivery.merge_ask_for", "list",
             "With merge ask-for: what still needs you (path globs, or label:<name>)", [], group="advanced"),
     Setting("safety.always_confirm", "list", "Always confirm before", list(DEFAULT_ALWAYS_CONFIRM)),
-    Setting("memory.lessons", "choice", "Lessons from past sessions (auto: on unless MemPalace is set up here)",
-            "auto", MEMORY_MODES),
+    Setting("memory.lessons", "choice",
+            "Lessons from past sessions (auto: on unless a memory backend is set up here)", "auto", MEMORY_MODES),
     Setting("orchestrator.mode", "choice",
             "Skill orchestrator: a model reads the last few messages and suggests skills (needs the interjector "
             "plugin; claude uses your login, api sends the messages to Anthropic, ollama stays on this machine)",
@@ -537,10 +538,14 @@ SCHEMA = (
             group="advanced"),
     Setting("working.subagents", "choice", "Subagents", "normal", ("sparing", "normal", "liberal"), group="advanced"),
     Setting("dispatch.primary_client", "choice", "How a primary session dispatch starts opens (terminal: a "
-            "background process, always on the phone, joined at the desk by its claude.ai/code link or claude attach; "
+            "background process, always on the phone, joined at the desk by its claude.ai/code link or claude attach, "
+            "pinned in agent view for running many sessions from one list; "
             "vscode: a VS Code tab, on the phone only while it is open; any: a tab where the code command is found, "
             "else terminal)",
             "any", ("any", "terminal", "vscode"), group="advanced"),
+    Setting("dispatch.cleanup", "choice", "Session cleanup when a sub-session settles (off: report the leftovers "
+            "only; safe: remove the merged, clean, labelled ones and report the rest; ask: list everything for "
+            "you to approve)", "off", ("off", "safe", "ask"), group="advanced"),
     Setting("orchestrator.model", "text", "Orchestrator model (empty: haiku for claude and api; required for ollama)",
             None, group="advanced", max_len=80),
     Setting("plan.label", "text", "Plan name (written to the subscription file)", None, group="advanced",
@@ -555,22 +560,45 @@ SCHEMA = (
             option="SCRATCH_ROOT"),
     Setting("alerts.destination", "choice", "Where alerts go", None, ("slack", "email", "none"), group="advanced"),
     Setting("alerts.issues_only", "bool", "Alerts only for issues", False, group="advanced"),
-    Setting("corrections.repo", "repo", "Private repo (owner/name) for learned-trigger issues", None,
+    Setting("corrections.repo", "tracker", "Private repo (owner/name) or Azure DevOps project "
+            "(dev.azure.com/org/project) for learned-trigger issues", None,
             group="advanced", option="CORRECTIONS_REPO"),
-    Setting("memory.history", "choice", "Gnomonkit's own history index (auto: on unless MemPalace is set up here)",
+    Setting("memory.history", "choice",
+            "Gnomonkit's own history index (auto: on unless a memory backend is set up here)",
             "auto", MEMORY_MODES, group="advanced"),
+    Setting("memory.backends", "list", "Other memory tools that count as a memory backend, so auto turns "
+            "Gnomonkit's own off (words in an MCP server's name or command line; MemPalace always counts)", [],
+            group="advanced"),
     Setting("memory.exclude_projects", "list", "Projects the history index never reads (names or folders)", [],
             group="advanced"),
     Setting("memory.history_keep_days", "int", "Days of past sessions the history index keeps (0 = all)", 365,
             group="advanced"),
     Setting("memory.history_max_mb", "int", "Largest the history index grows, in MB (0 = no cap)", 1024,
             group="advanced"),
-    Setting("work.repo", "repo", "Private repo (owner/name) for work items that cross projects", None,
+    Setting("work.repo", "tracker", "Private repo (owner/name) or Azure DevOps project (dev.azure.com/org/project) "
+            "for work items that cross projects", None,
             group="advanced", option="WORK_REPO"),
     Setting("work.allow_public", "list", "Public repos (owner/name) where work items may still be kept", [],
             group="advanced"),
+    Setting("ado.work_item_type", "text", "Azure DevOps work item type to file (default: read from the project)",
+            None, group="advanced", option="ADO_WORK_ITEM_TYPE", max_len=60),
+    Setting("ado.closed_state", "text", "Azure DevOps state that means done (default: the project's first "
+            "Completed state)", None, group="advanced", option="ADO_CLOSED_STATE", max_len=60),
+    Setting("projects.reference_repo", "repo", "Repo (owner/name) that `project new` copies settings, labels, "
+            "templates and plugins from", None, group="advanced"),
+    Setting("projects.root", "path", "Folder where project clones live (`project new` and `project sync`)", None,
+            group="advanced"),
+    Setting("projects.repos", "list", "Repos (owner/name) that `project sync --all` keeps cloned", [],
+            group="advanced"),
     Setting("work.stale_hours", "int", "Hours with no comment before a claimed work item shows as stale", 24,
             group="advanced"),
+    Setting("work.approval_watch", "choice", "Approvals and deferrals in chat become work items (on: a reminder "
+            "per prompt and one check before a turn that deferred something ends; remind: the reminder only)",
+            "on", ("on", "remind", "off"), group="advanced"),
+    Setting("work.approval_phrases", "list", "Your own phrases that approve something (added to the built-in ones)",
+            [], group="advanced"),
+    Setting("work.deferral_phrases", "list", "Your own phrases that defer something (added to the built-in ones)",
+            [], group="advanced"),
     # Recorded by setup, not asked as a question.
     Setting("acknowledged.disclaimer", "choice", "Disclaimer acknowledged (version)", None, (DISCLAIMER_VERSION,),
             group="record"),
@@ -593,6 +621,7 @@ PERSONAL_HEADER = ("Gnomonkit personal profile. See docs/PROFILES.md.\n"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_ADO = re.compile(r"dev\.azure\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[^/#?\s]+$", re.I)
 _TRUE, _FALSE = ("true", "yes", "on", "1"), ("false", "no", "off", "0")
 
 
@@ -683,6 +712,8 @@ def check_value(s: Setting, v) -> str | None:
         return "%s must be one line of up to %d characters" % (s.key, 400 if kind == "path" else s.max_len)
     if kind == "repo" and not _REPO.match(v):
         return "%s must look like owner/name" % s.key
+    if kind == "tracker" and not (_REPO.match(v) or _ADO.match(v)):
+        return "%s must look like owner/name, or dev.azure.com/org/project for Azure DevOps" % s.key
     if kind == "path":
         if not os.path.isabs(os.path.expanduser(v)):
             return "%s must be an absolute folder path" % s.key
@@ -859,9 +890,24 @@ def _read_json(path: str):
         return None
 
 
-def _mempalace_servers(servers) -> list:
+def memory_backend_words() -> list:
+    """The words that mark an MCP server as a memory backend, in lower case: "mempalace" always, then
+    each entry of memory.backends in the personal profile. Never raises."""
+    words = ["mempalace"]
+    try:
+        extra = checked_profile_value("memory.backends") or []
+    except Exception:  # noqa: BLE001 - hooks call this
+        extra = []
+    for w in extra if isinstance(extra, list) else []:
+        w = str(w).strip().lower()
+        if w and w not in words:
+            words.append(w)
+    return words
+
+
+def _mempalace_servers(servers, words=("mempalace",), hit=None) -> list:
     """The names of the MCP servers in `servers` ({name: config}) whose name or command line (command,
-    args or url) contains "mempalace", in any case."""
+    args or url) contains one of `words`, in any case. Each word that matched is added to `hit`."""
     found = []
     if not isinstance(servers, dict):
         return found
@@ -871,8 +917,12 @@ def _mempalace_servers(servers) -> list:
             parts += [str(cfg.get(k) or "") for k in ("command", "url")]
             if isinstance(cfg.get("args"), list):
                 parts += [str(a) for a in cfg["args"]]
-        if "mempalace" in " ".join(parts).lower():
+        text = " ".join(parts).lower()
+        word = next((w for w in words if w in text), None)
+        if word:
             found.append(str(name))
+            if hit is not None:
+                hit.add(word)
     return found
 
 
@@ -887,22 +937,26 @@ def _repo_root(folder: str) -> str | None:
         d = parent
 
 
-def _detect_mempalace(cwd: str) -> dict:
+def _detect_mempalace(cwd: str, words=("mempalace",)) -> dict:
     import shutil
-    where = []
+    where, hit = [], set()
     exe = shutil.which("mempalace")
     if exe:
         where.append("on PATH: %s" % exe)
+        hit.add("mempalace")
+
+    def servers_in(servers):
+        return _mempalace_servers(servers, words, hit)
     mcp = []
     cfg_path = claude_json_path()
     cfg = _read_json(cfg_path)
     if isinstance(cfg, dict):
-        mcp += ["%s: mcpServers.%s" % (cfg_path, n) for n in _mempalace_servers(cfg.get("mcpServers"))]
+        mcp += ["%s: mcpServers.%s" % (cfg_path, n) for n in servers_in(cfg.get("mcpServers"))]
         projects = cfg.get("projects")
         for proj, pcfg in (projects.items() if isinstance(projects, dict) else ()):
             if isinstance(pcfg, dict):
                 mcp += ["%s: projects[%s].mcpServers.%s" % (cfg_path, proj, n)
-                        for n in _mempalace_servers(pcfg.get("mcpServers"))]
+                        for n in servers_in(pcfg.get("mcpServers"))]
     folders, root = [cwd], _repo_root(cwd)
     if root and normalise_path(root) != normalise_path(cwd):
         folders.append(root)
@@ -910,7 +964,7 @@ def _detect_mempalace(cwd: str) -> dict:
         p = os.path.join(folder, ".mcp.json")
         d = _read_json(p)
         if isinstance(d, dict):
-            mcp += ["%s: %s" % (p, n) for n in _mempalace_servers(d.get("mcpServers"))]
+            mcp += ["%s: %s" % (p, n) for n in servers_in(d.get("mcpServers"))]
     record = _read_json(os.path.join(claude_home(), "plugins", "installed_plugins.json"))
     plugins = record.get("plugins") if isinstance(record, dict) else None
     seen = set()
@@ -924,21 +978,24 @@ def _detect_mempalace(cwd: str) -> dict:
             d = _read_json(os.path.join(path, ".mcp.json"))
             if isinstance(d, dict):
                 servers = d["mcpServers"] if isinstance(d.get("mcpServers"), dict) else d
-                mcp += ["plugin %s (.mcp.json): %s" % (key, n) for n in _mempalace_servers(servers)]
+                mcp += ["plugin %s (.mcp.json): %s" % (key, n) for n in servers_in(servers)]
             m = _read_json(os.path.join(path, ".claude-plugin", "plugin.json"))
             if isinstance(m, dict):
-                mcp += ["plugin %s (plugin.json): %s" % (key, n) for n in _mempalace_servers(m.get("mcpServers"))]
-    return {"installed": bool(exe), "mcp": bool(mcp), "where": where + mcp}
+                mcp += ["plugin %s (plugin.json): %s" % (key, n) for n in servers_in(m.get("mcpServers"))]
+    return {"installed": bool(exe), "mcp": bool(mcp), "where": where + mcp,
+            "backends": [w for w in words if w in hit]}
 
 
 def mempalace_status(cwd: str | None = None, refresh: bool = False) -> dict:
-    """Whether MemPalace is set up here: {"installed": bool, "mcp": bool, "where": [str, ...]}.
+    """Whether a memory backend is set up here:
+    {"installed": bool, "mcp": bool, "where": [str, ...], "backends": [word, ...]}.
 
     installed: a `mempalace` executable is on PATH. mcp: an MCP server whose name or command line
-    contains "mempalace" is registered with Claude Code, in .claude.json (CLAUDE_CONFIG_DIR, else
+    contains "mempalace", or a word from memory.backends (memory_backend_words), is registered with
+    Claude Code, in .claude.json (CLAUDE_CONFIG_DIR, else
     ~/.claude.json: the top-level mcpServers and every projects[*].mcpServers), in a .mcp.json at `cwd`
     or its repository root, or by an installed plugin (installed_plugins.json installPaths). where:
-    one line per thing found. Hooks are not looked at: they may be off on purpose on a machine that
+    one line per thing found. backends: the words that matched. Hooks are not looked at: they may be off on purpose on a machine that
     still uses MemPalace for recall.
 
     Cached per folder for an hour in ~/.gnomonkit/memory-backend.json so per-prompt hooks stay cheap;
@@ -949,15 +1006,18 @@ def mempalace_status(cwd: str | None = None, refresh: bool = False) -> dict:
         cache = _read_json(memory_backend_path())
         entries = cache.get("entries") if isinstance(cache, dict) and cache.get("version") == 1 else None
         entries = entries if isinstance(entries, dict) else {}
+        words = memory_backend_words()
         hit = entries.get(key)
         if not refresh and isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) \
-                and 0 <= now - hit["at"] < MEMPALACE_CACHE_SECONDS and isinstance(hit.get("status"), dict):
+                and 0 <= now - hit["at"] < MEMPALACE_CACHE_SECONDS and isinstance(hit.get("status"), dict) \
+                and hit.get("words") == words:   # memory.backends changed since: look again
             st = hit["status"]
-            where = st.get("where")
+            where, found = st.get("where"), st.get("backends")
             return {"installed": st.get("installed") is True, "mcp": st.get("mcp") is True,
-                    "where": [str(w) for w in where] if isinstance(where, list) else []}
-        status = _detect_mempalace(cwd)
-        entries[key] = {"at": now, "status": status}
+                    "where": [str(w) for w in where] if isinstance(where, list) else [],
+                    "backends": [str(w) for w in found] if isinstance(found, list) else []}
+        status = _detect_mempalace(cwd, words)
+        entries[key] = {"at": now, "words": words, "status": status}
         if len(entries) > 32:   # keep the file small: the folders checked most recently
             keep = sorted(entries, key=lambda k: entries[k].get("at", 0) if isinstance(entries[k], dict) else 0)[-32:]
             entries = {k: entries[k] for k in keep}
@@ -967,7 +1027,16 @@ def mempalace_status(cwd: str | None = None, refresh: bool = False) -> dict:
             pass
         return status
     except Exception:
-        return {"installed": False, "mcp": False, "where": []}
+        return {"installed": False, "mcp": False, "where": [], "backends": []}
+
+
+def backend_label(status: dict) -> str:
+    """The memory backend a status found, for messages: "MemPalace" when it is among them, else the
+    memory.backends words that matched (or "a memory backend" when none is recorded)."""
+    found = [w for w in (status.get("backends") or []) if isinstance(w, str)]
+    if not found or "mempalace" in found:
+        return "MemPalace"
+    return ", ".join(found)
 
 
 # ---- Gnomonkit's own memory: on, off, or auto ----------------------------------------------------
@@ -981,10 +1050,10 @@ def memory_feature(key: str, env: str, cwd: str | None = None) -> tuple:
 
     The first of these that says on or off decides: the environment variable (also 1/0, true/false,
     yes/no), then `key` in the personal profile. Otherwise (unset, or auto, the default) it is auto:
-    off when MemPalace is set up here (mempalace_status(cwd): a `mempalace` on PATH, or an MCP server
-    registered for it), so two memory tools don't both record and inject, and on anywhere else. why
-    is a few words for status lines. Never raises: a detection that fails counts as MemPalace not set
-    up, so the feature stays on."""
+    off when a memory backend is set up here (mempalace_status(cwd): a `mempalace` on PATH, or an MCP
+    server for MemPalace or for a tool named in memory.backends), so two memory tools don't both record
+    and inject, and on anywhere else. why is a few words for status lines. Never raises: a detection
+    that fails counts as no backend, so the feature stays on."""
     try:
         raw = (os.environ.get(env) or "").strip().lower()
         if raw in _ON_WORDS or raw in _OFF_WORDS:
@@ -997,9 +1066,11 @@ def memory_feature(key: str, env: str, cwd: str | None = None) -> tuple:
     try:
         st = mempalace_status(cwd)
         found = bool(st.get("installed") or st.get("mcp"))
+        label = backend_label(st) if found else ""
     except Exception:  # noqa: BLE001
         found = False
-    return (False, "auto, and MemPalace is set up here") if found else (True, "auto, and MemPalace isn't set up here")
+    return (False, "auto, and %s is set up here" % label) if found \
+        else (True, "auto, and no memory backend is set up here")
 
 
 # ---- a person at a terminal --------------------------------------------------------------------

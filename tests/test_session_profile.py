@@ -45,7 +45,7 @@ def clean_env(tmp_path):
     return env
 
 
-def run(tmp_path, *args, personal=None, remote=False, source=None, env_extra=None):
+def run(tmp_path, *args, personal=None, remote=False, source=None, env_extra=None, cwd=None):
     env = clean_env(tmp_path)
     if personal is not None:
         p = tmp_path / "personal.toml"
@@ -54,7 +54,8 @@ def run(tmp_path, *args, personal=None, remote=False, source=None, env_extra=Non
     if remote:
         env["CLAUDE_CODE_REMOTE"] = "true"
     env.update(env_extra or {})
-    event = {"hook_event_name": "SessionStart"}
+    # The session's folder: a synthetic one, so a project file in the checkout running the tests never leaks in.
+    event = {"hook_event_name": "SessionStart", "cwd": str(cwd or tmp_path)}
     if source:
         event["source"] = source
     r = subprocess.run([sys.executable, HOOK, *args], input=json.dumps(event),
@@ -347,3 +348,36 @@ def test_write_machine_keeps_keys_it_does_not_set(tmp_path):
     text = (d / "machine.toml").read_text(encoding="utf-8")
     data = mod.parse_toml(text)
     assert data["shell"] == shells[0] and data["note"] == "kept" and data["extra"] == {"x": 1}
+
+
+def _project(tmp_path, data):
+    """A synthetic repository with a committed .claude/gnomonkit-skills.json; returns a subfolder of it."""
+    proj = tmp_path / "proj"
+    (proj / ".git").mkdir(parents=True)
+    (proj / ".claude").mkdir()
+    (proj / ".claude" / "gnomonkit-skills.json").write_text(
+        data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    sub = proj / "src" / "deep"
+    sub.mkdir(parents=True)
+    return sub
+
+
+def test_the_projects_declared_tooling_is_shown_at_session_start(tmp_path):
+    """work-items, ship-through-prs and folder-placement give generic GitHub steps; a project that declares
+    its own tracker, PR command, commit convention or worktree command sees those first, from any subfolder."""
+    cwd = _project(tmp_path, {"skills": {"copy-discipline": "off"}, "tooling": {
+        "work_items": "an external tracker; read one with `tracker show N`",
+        "pull_requests": "`make pr`", "commits": "type(scope): subject",
+        "worktrees": "`tool wt new <task>`", "package_manager": "pnpm"}})
+    c = ctx(run(tmp_path, personal=PERSONAL, cwd=cwd))
+    assert "PROJECT TOOLING" in c
+    for want in ("work_items: an external tracker; read one with `tracker show N`", "pull_requests: `make pr`",
+                 "commits: type(scope): subject", "worktrees: `tool wt new <task>`", "package_manager: pnpm"):
+        assert want in c
+    assert "copy-discipline" not in c   # the skills table is the router's, not this block's
+
+
+@pytest.mark.parametrize("data", [{"skills": {"copy-discipline": "off"}}, "{not json", {"tooling": "pnpm"}])
+def test_no_tooling_block_without_a_usable_declaration(tmp_path, data):
+    c = ctx(run(tmp_path, personal=PERSONAL, cwd=_project(tmp_path, data)))
+    assert "PROJECT TOOLING" not in c and "USER PROFILE" in c

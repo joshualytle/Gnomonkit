@@ -1,9 +1,9 @@
 ---
 name: history-recall
-description: Activates when the user asks about past work or decisions, a task's context predates this session, you are about to ask something an earlier session may answer, or an [L<n>]/[E<n>] id arrives.
+description: Activates when the user asks about past work or decisions, a task's context predates this session, you are about to ask something an earlier session may answer (asking what a name or term means included), or an [L<n>]/[E<n>] id arrives.
 ---
 
-> Full trigger text: Activates when the user asks about past work, decisions or anything said in an earlier session ("what did we decide about X", "didn't we fix this before", "how did we do Y last time", "when did we change Z", "remind me what we tried"), when the context of a task predates this session, when you are about to ask the user something an earlier session may already have answered, and when a lessons block or a search result hands you an [L<n>] / [E<n>] id to use or set aside.
+> Full trigger text: Activates when the user asks about past work, decisions or anything said in an earlier session ("what did we decide about X", "didn't we fix this before", "how did we do Y last time", "when did we change Z", "remind me what we tried"), when the context of a task predates this session, when you are about to ask the user something an earlier session may already have answered (including asking what a name, term or acronym means: search the term on its own), and when a lessons block or a search result hands you an [L<n>] / [E<n>] id to use or set aside.
 
 # Look in the history before answering from memory
 

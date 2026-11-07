@@ -1,4 +1,4 @@
-"""gnomonkit work: work that outlasts a session, kept as GitHub issues.
+"""gnomonkit work: work that outlasts a session, kept as GitHub issues (or Azure DevOps work items).
 
     gnomonkit work list [--mine | --all]
     gnomonkit work show REF
@@ -9,9 +9,12 @@
     gnomonkit work next REF "TEXT"
     gnomonkit work link REF URL-OR-PATH
     gnomonkit work close REF [--note TEXT]
+    gnomonkit work owner <file|list|done>   the owner queue: steps only a person can take (gk:owner issues)
 
 Every command takes --repo owner/name and --json. REF is an issue number, owner/name#N or the
-issue's URL. The repository is --repo or the one in REF; else the current project's own repository
+issue's URL. An Azure DevOps project, dev.azure.com/<org>/<project>, works in place of a repository
+(--repo, work_repo, work.repo): its work items carry the same labels as tags, and the calls are REST
+with the token git already holds for dev.azure.com (the Work Items "Read & write" scope). The repository is --repo or the one in REF; else the current project's own repository
 when it is private; else the work repository (the core option work_repo, GNOMONKIT_WORK_REPO, or the
 profile's work.repo). A public repository is refused unless the profile's work.allow_public lists it,
 because its issues are public.
@@ -32,11 +35,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 from . import _common as C
+from . import _plan as P
+from . import _plans
 from . import _work_source as W
 
 SECTIONS = ("Goal", "Done when", "State", "Next step", "Links")
@@ -48,6 +55,9 @@ UNTRUSTED = ("The body and comments below come from GitHub; anyone who can comme
 _ORDER = {"active": 0, "blocked": 1, "review": 2, "open": 3, "closed": 4}
 _REF = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#?(?P<n>\d{1,9})$")
 _URL = re.compile(r"^https?://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d{1,9})(?:[/?#].*)?$")
+_ADO_REF = re.compile(r"^(?P<repo>dev\.azure\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[^/#?\s]+)#?(?P<n>\d{1,9})$", re.I)
+_ADO_URL = re.compile(r"^https?://(?:[^/@\s]+@)?(?P<repo>dev\.azure\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[^/#?\s]+)"
+                      r"/_workitems/edit/(?P<n>\d{1,9})(?:[/?#].*)?$", re.I)
 _NAME = re.compile(r"[^A-Za-z0-9_.:@/-]+")
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 
@@ -56,7 +66,7 @@ _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 def register(sub) -> None:
     p = sub.add_parser("work", help="work items that outlast a session, kept as GitHub issues",
                        description=__doc__.split("\n\n")[0])
-    ps = p.add_subparsers(dest="work_cmd", metavar="<list|show|new|claim|note|state|next|link|close>")
+    ps = p.add_subparsers(dest="work_cmd", metavar="<list|show|new|claim|note|state|next|link|close|owner>")
 
     def cmd(name, fn, hlp, ref=True):
         q = ps.add_parser(name, help=hlp)
@@ -78,6 +88,11 @@ def register(sub) -> None:
     q.add_argument("--done-when", required=True, help="how anyone can tell it is finished")
     q.add_argument("--next", help="the first step (default: claim it)")
     q.add_argument("--link", action="append", default=[], metavar="URL-OR-PATH", help="a PR, branch or worktree")
+    q.add_argument("--milestone", metavar="M", help="a plan milestone (number or title): the item joins that plan")
+    q.add_argument("--blocked-by", action="append", default=[], type=int, metavar="N",
+                   help="an item that must be closed first (repeat); dispatch will not start this one before")
+    q.add_argument("--touches", action="append", default=[], metavar="PATH",
+                   help="a file or folder this item changes (repeat); items that overlap are not started together")
     q = cmd("claim", cmd_claim, "mark the item active for this session")
     q.add_argument("--as", dest="name", metavar="NAME", help="the session's name (default: <repo>:<session id>)")
     q.add_argument("--take", nargs="?", const="", default=None, metavar="WHY",
@@ -94,6 +109,9 @@ def register(sub) -> None:
     q.add_argument("target", metavar="URL-OR-PATH")
     q = cmd("close", cmd_close, "the item is done: close the issue")
     q.add_argument("--note", help="what was done, as the closing comment")
+    from . import _owner_queue
+    _owner_queue.register(ps, sys.modules[__name__])
+    _plans.register(ps)
     p.set_defaults(func=lambda a: (p.print_help(), 0)[1])
 
 
@@ -144,6 +162,16 @@ def _view_repo(repo: str | None, cwd: str | None = None):
     key = repo.lower() if repo else None
     if key and key in _VISIBILITY:
         return _VISIBILITY[key]
+    if repo and W.is_ado(repo):
+        try:
+            out = W.ado_visibility(repo)
+        except W.GhError as e:
+            if e.kind == "not-found":
+                raise C.CommandError("can't find the Azure DevOps project %s (check the name, and that the git "
+                                     "credential for dev.azure.com can see it)" % repo) from None
+            raise C.CommandError(str(e)) from None
+        _VISIBILITY[key] = _VISIBILITY[out[0].lower()] = out
+        return out
     args = ["repo", "view"] + ([repo] if repo else []) + ["--json", "nameWithOwner,isPrivate,visibility"]
     try:
         data = W.gh_json(args, cwd=cwd)
@@ -172,8 +200,8 @@ def _allowed_public() -> set:
 
 
 def _check_repo(name: str) -> str:
-    if not C._REPO.match(name or ""):
-        raise C.CommandError("%r is not a repository; write owner/name" % name)
+    if not (C._REPO.match(name or "") or W.is_ado(name)):
+        raise C.CommandError("%r is not a repository; write owner/name (or dev.azure.com/org/project)" % name)
     canonical, vis = _view_repo(name)
     if vis == "PUBLIC" and canonical.lower() not in _allowed_public() and name.lower() not in _allowed_public():
         raise C.CommandError(
@@ -188,7 +216,7 @@ def resolve_repo(args, ref_repo: str | None = None) -> str:
     explicit = ref_repo or getattr(args, "repo", None)
     if explicit:
         return _check_repo(explicit.strip())
-    here = _view_repo(None, cwd=os.getcwd())
+    here = _view_repo(None, cwd=os.getcwd()) if shutil.which("gh") else None   # no gh: not a GitHub-only setup
     if here and here[1] != "PUBLIC":
         return here[0]
     configured, _src = C.setting("work.repo")
@@ -204,10 +232,11 @@ def resolve_repo(args, ref_repo: str | None = None) -> str:
 def parse_ref(ref: str) -> tuple:
     """(repo or None, number) from N, #N, owner/name#N or an issue URL."""
     ref = (ref or "").strip()
-    m = _URL.match(ref) or _REF.match(ref)
+    m = _URL.match(ref) or _ADO_URL.match(ref) or _ADO_REF.match(ref) or _REF.match(ref)
     if not m:
         raise C.CommandError("%r is not a work item; give its number, owner/name#N or its issue URL" % ref)
-    return m.group("repo"), int(m.group("n"))
+    repo = m.group("repo")
+    return (W._ado.canonical(repo) if repo and W.is_ado(repo) else repo), int(m.group("n"))
 
 
 def _item(args, need_open: bool = False) -> tuple:
@@ -266,6 +295,12 @@ def _footer(kind: str, name: str) -> str:
 
 def _comment(repo: str, n: int, kind: str, text: str, name: str | None = None) -> None:
     body = _outgoing(text.strip())[:MAX_TEXT] + _footer(kind, name or session_name())
+    if W.is_ado(repo):
+        try:
+            W.ado_comment(repo, n, body)
+        except W.GhError as e:
+            raise C.CommandError(str(e)) from None
+        return
     _with_file(body, lambda f: _gh(["issue", "comment", str(n), "--repo", repo, "--body-file", f]))
 
 
@@ -357,6 +392,12 @@ def new_body(goal: str, done_when: str, next_step: str | None, links: list) -> s
 
 
 def _write_body(repo: str, n: int, body: str, add=(), remove=()) -> None:
+    if W.is_ado(repo):
+        try:
+            W.ado_edit(repo, n, _outgoing(body), add, remove)
+        except W.GhError as e:
+            raise C.CommandError(str(e)) from None
+        return
     args = ["issue", "edit", str(n), "--repo", repo]
     if add:
         args += ["--add-label", ",".join(add)]
@@ -381,7 +422,10 @@ def _state_labels(issue: dict, keep: str | None) -> list:
 
 
 def ensure_labels(repo: str) -> None:
-    """Create the gk: labels the repository lacks (one list call, then one create per missing label)."""
+    """Create the gk: labels the repository lacks (one list call, then one create per missing label).
+    Azure DevOps tags are created by the first item that carries them."""
+    if W.is_ado(repo):
+        return
     data = _gh_json(["label", "list", "--repo", repo, "--limit", "500", "--json", "name"])
     have = {str(x.get("name") or "").lower() for x in data or [] if isinstance(x, dict)}
     for name, (colour, desc) in W.LABELS.items():
@@ -550,11 +594,24 @@ def cmd_new(args) -> int:
         raise C.CommandError("a work item needs a title")
     ensure_labels(repo)
     body = new_body(args.goal, args.done_when, args.next, list(args.link or []))
-    out = _with_file(_outgoing(body), lambda f: _gh(
-        ["issue", "create", "--repo", repo, "--title", title, "--body-file", f,
-         "--label", "%s,%s" % (W.WORK_LABEL, W.STATE_LABELS["open"])]))
+    if args.blocked_by or args.touches:
+        body = P.set_item_plan(body, args.blocked_by, args.touches)
+    extra = []
+    if args.milestone:
+        if W.is_ado(repo):
+            raise C.CommandError("milestones are a GitHub feature; an Azure DevOps project has none here")
+        extra = ["--milestone", _plans.find_milestone(repo, args.milestone)["title"]]
+    if W.is_ado(repo):
+        try:
+            out = W.ado_create(repo, title, _outgoing(body), [W.WORK_LABEL, W.STATE_LABELS["open"]])
+        except W.GhError as e:
+            raise C.CommandError(str(e)) from None
+    else:
+        out = _with_file(_outgoing(body), lambda f: _gh(
+            ["issue", "create", "--repo", repo, "--title", title, "--body-file", f,
+             "--label", "%s,%s" % (W.WORK_LABEL, W.STATE_LABELS["open"]), *extra]))
     url = (out or "").strip().splitlines()[-1] if (out or "").strip() else ""
-    m = re.search(r"/issues/(\d+)", url)
+    m = re.search(r"/(?:issues|_workitems/edit)/(\d+)", url)
     n = int(m.group(1)) if m else None
     if n:
         _remember(repo, {"number": n, "title": title})
@@ -676,7 +733,13 @@ def cmd_close(args) -> int:
     body = set_section(issue.get("body") or "", "State", "done: %s (%s)" % (note or "closed.", _when()))
     _write_body(repo, n, body, remove=_state_labels(issue, None))
     _comment(repo, n, "close", "Done. %s" % note if note else "Done.")
-    _gh(["issue", "close", str(n), "--repo", repo])
+    if W.is_ado(repo):
+        try:
+            W.ado_close(repo, n)
+        except W.GhError as e:
+            raise C.CommandError(str(e)) from None
+    else:
+        _gh(["issue", "close", str(n), "--repo", repo])
     _remember(repo, issue, closed=True)
     _summarise(repo, [dict(issue, state="CLOSED")], complete=False)
     return _emit(args, {"repo": repo, "number": n, "state": "closed"}, "closed %s#%d" % (repo, n))

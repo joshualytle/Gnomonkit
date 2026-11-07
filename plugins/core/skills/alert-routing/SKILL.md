@@ -1,4 +1,5 @@
 ---
+name: alert-routing
 description: Activates when adding any notification (Slack, email, pager, webhook), an error handler or a scheduled job that can fail, or when alerts land in the wrong place.
 ---
 

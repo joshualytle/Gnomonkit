@@ -60,24 +60,26 @@ context passes it:
 
 1. Write the handoff (current state, decisions made, the next step) to
    the project's memory or handoff file.
-2. Then ask the user to `/compact`, or to start a fresh session with the
-   handoff.
+2. Then hand off yourself: start the fresh session from the handoff with
+   session-dispatch (`dispatch.py handoff <this folder> --file <handoff>
+   --retire <your own id>`), after telling the user its name. Never ask
+   the user to `/compact` or to start a session: starting it is the
+   agent's job. The one exception: a primary whose running subs report to
+   its name may carry on into compaction until they have reported.
 
 The `context_watch` hook says so when the budget is crossed, and again
-every further 100k. Writing the handoff first is what makes `/compact`
-safe at any point: the state you need is on disk, not only in the
-conversation.
+every further 100k, with the exact handoff line. Writing the handoff
+first is what makes any compaction safe: the state you need is on disk,
+not only in the conversation.
 
 **Compaction count.** Auto-compaction is allowed to happen, and one
 compaction is not a problem. Each one drops detail, though, so the same
 hook counts them (`compact_boundary` entries in the transcript). When a
 session has been compacted automatically `max_compactions` times
 (default 2; 0 turns it off), it asks the agent to write the session
-handoff (`session-close`). The user's own `/compact` runs count against
-`manual_compactions` (default 1): while some are left the user is told
-they can still `/compact`; after that a fresh session started from the
-handoff is recommended, and to do the same whenever the agent seems to be
-forgetting things. It speaks once per count.
+handoff (`session-close`) and hand off itself as above. The user's own
+`/compact` runs count against `manual_compactions` (default 1), and one
+past it speaks too. It speaks once per count.
 
 ### Handoff protocol between sessions
 

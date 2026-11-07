@@ -45,7 +45,10 @@ def say(msg: str) -> None:
 
 
 def _name(repo: str | None, cwd: str) -> str:
-    """owner/name as GitHub spells it, for `repo` or for the repository of `cwd`."""
+    """owner/name as GitHub spells it, for `repo` or for the repository of `cwd`. An Azure DevOps
+    project is its own canonical name and needs no `gh`."""
+    if repo and W.is_ado(repo):
+        return W._ado.canonical(repo)
     data = W.gh_json(["repo", "view"] + ([repo] if repo else []) + ["--json", "nameWithOwner"], cwd=cwd)
     name = data.get("nameWithOwner") if isinstance(data, dict) else None
     if not isinstance(name, str) or "/" not in name:

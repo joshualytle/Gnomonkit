@@ -8,6 +8,7 @@
 # and only a merged pull request makes the gate trust them. Without an overlay, the freshness notice
 # offers an update to the Gnomonkit marketplace only when its commits are signed by a key listed here.
 #
-# It holds no key until the maintainer adds the release key (the same line as release/allowed_signers).
-# Until then nothing verifies against it, so without an overlay no update to an adopted Gnomonkit
-# marketplace is offered.
+# The release key below should have this fingerprint (`ssh-keygen -lf`), also published in the README
+# and docs/SYNC.md; compare them before you merge the drafted approval:
+#     SHA256:218cjOiO7BTd90+6RBCYSnFJd3XrEXUR1FdakKOWDPU (ED25519)
+287242675+joshualytle@users.noreply.github.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINNPNjc2biWZlF/xMteu7rvMu9UQWRPGAKkOT3MGQwSX

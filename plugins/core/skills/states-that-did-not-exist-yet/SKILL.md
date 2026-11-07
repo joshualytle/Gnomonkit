@@ -1,4 +1,5 @@
 ---
+name: states-that-did-not-exist-yet
 description: Activates when adding a state to an enum or status column, writing a migration or idempotency guard, adding an ORM column, or reviewing a counter that enumerates what does NOT count.
 ---
 

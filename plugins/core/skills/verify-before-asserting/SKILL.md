@@ -1,4 +1,5 @@
 ---
+name: verify-before-asserting
 description: Activates before stating a fact about a system, claiming a fix works, citing documented behaviour, or asking the owner a question the repo or live system could answer.
 ---
 

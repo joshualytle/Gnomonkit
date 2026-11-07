@@ -36,7 +36,11 @@ REMOTE_VALUES = ("on", "off", "status")
 REMOTE_SETTING = "remoteControlAtStartup"
 # What a person who dispatches sessions from a project must set themselves, in a terminal, for each
 # project: an agent may not grant itself the right to start, hand off to or stop sessions, or trust a folder.
-PROJECT_CHECKLIST = """For {project}, in a terminal (an agent may not run these for you):
+PROJECT_CHECKLIST = """For {project}, from VS Code first. `{prog} vscode tasks --write --project "{project}"`
+adds tasks that run these in the integrated terminal (Terminal > Run Task), so the same guards apply:
+  1. Task "Gnomonkit: allow this project's sessions (grants add)"
+  2. Task "Gnomonkit: trust my folders (trust sync)", or open the folder in VS Code and accept its trust prompt
+Or, in a terminal (an agent may not run these for you):
   1. Let its sessions start, hand off to and stop sessions of this same project:
        {prog} grants add --from "{project}" --to "{project}" --actions spawn,handoff,stop
   2. Trust the folder, so `claude --bg` accepts it: run `claude` once in {project} and accept the
@@ -58,8 +62,9 @@ REMOTE_CLIENT = "terminal"
 CLIENT_TRADEOFF = """How a primary session opens (dispatch.primary_client):
   terminal  a background process with Remote Control: always on the phone and at its claude.ai/code
             link; at the desk open it in the browser or with `claude attach <id>`, not from the
-            VS Code session list (a second process on it exits and loses your message)
-  vscode    a VS Code tab: on the desk, and on the phone only while VS Code has the tab open and
+            VS Code session list (a second process on it exits and loses your message); pinned in
+            agent view (`claude agents`), the mode for running many sessions from one list
+  vscode   a VS Code tab: on the desk, and on the phone only while VS Code has the tab open and
             running; closed, or VS Code shut, it is idle and the phone does not list it
   any       a tab where the `code` command is found, else terminal"""
 CLIENT_WHY = ("Remote work needs a process that outlives the desk, so %s is now `%s`"
@@ -90,14 +95,18 @@ MEMPALACE_ABOUT = (
 OWN_MEMORY = (("memory.history", "GNOMONKIT_HISTORY"), ("memory.lessons", "GNOMONKIT_LESSONS"))
 
 
-def own_memory_line() -> str | None:
-    """With MemPalace set up here: which of Gnomonkit's own history index and lessons auto turned off,
-    and how to have them as well. None when auto turned neither off."""
-    off = [key for key, env in OWN_MEMORY if C.memory_feature(key, env) == (False, "auto, and MemPalace is set up here")]
+def own_memory_line(label: str = "MemPalace") -> str | None:
+    """With a memory backend set up here: which of Gnomonkit's own history index and lessons auto turned
+    off, and how to have them as well. None when auto turned neither off."""
+    off = []
+    for key, env in OWN_MEMORY:
+        on, why = C.memory_feature(key, env)
+        if on is False and why.startswith("auto, and "):
+            off.append(key)
     if not off:
         return None
-    return ("Gnomonkit's own %s: off while MemPalace is set up (auto). To run %s alongside it: %s"
-            % (", ".join(off), "them" if len(off) > 1 else "it",
+    return ("Gnomonkit's own %s: off while %s is set up (auto). To run %s alongside it: %s"
+            % (", ".join(off), label, "them" if len(off) > 1 else "it",
                C.command_line("profile", "set", *("%s=on" % k for k in off))))
 
 
@@ -110,9 +119,10 @@ def memory_lines(kind: str | None, status: dict | None = None) -> list:
         return ["the built-in local history index"]
     status = status if status is not None else C.mempalace_status(refresh=True)
     found = [w for w in status.get("where", []) if not w.startswith("on PATH")]
-    own = own_memory_line() if status.get("mcp") or status.get("installed") else None
+    label = C.backend_label(status)
+    own = own_memory_line(label) if status.get("mcp") or status.get("installed") else None
     if status.get("mcp"):
-        return ["MemPalace, set up here (%s%s)" % (found[0] if found else "MCP server registered",
+        return ["%s, set up here (%s%s)" % (label, found[0] if found else "MCP server registered",
                                                     ", and %d more" % (len(found) - 1) if len(found) > 1 else "")
                 ] + ([own] if own else [])
     if status.get("installed"):

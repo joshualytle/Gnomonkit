@@ -34,7 +34,7 @@ and turns each into a real trigger.
    Write the body to a file first; never pass it on the command line.
 5. **Tell the user in one line:** "Logged as #12 (third time)." Nothing more.
 
-The script reads the repo from the core plugin's `corrections_repo`
+The script reads the repo (a GitHub `owner/name`, or an Azure DevOps `dev.azure.com/org/project`) from the core plugin's `corrections_repo`
 option. It refuses any repo that is not private, because the body quotes
 the user, and it redacts common secrets before sending. If no repo is set,
 say once that setting one would track repeats, then drop it.

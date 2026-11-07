@@ -165,7 +165,8 @@ def prompt_for(situations: dict, convo: str) -> str:
 
 # ---- the models ----------------------------------------------------------------------------------
 def ask_claude(prompt: str, model: str) -> str:
-    claude = shutil.which("claude")
+    import gk_grants  # only when routing through claude; the hook's other paths never need it
+    claude = shutil.which("claude") or gk_grants.vscode_claude()
     if not claude:
         raise RuntimeError("claude CLI not on PATH")
     # No settings sources: no hooks (so this call is never routed itself), plugins, memory or MCP.

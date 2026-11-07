@@ -463,6 +463,33 @@ def tag(i: dict, repo: str) -> str:
     return "[%s · %d session%s · %s]" % (label(i), i["n"], "" if i["n"] == 1 else "s", where)
 
 
+def dated(i: dict) -> str:
+    """The day a lesson was last written down (YYYY-MM-DD), or '' when the register has no date."""
+    m = re.match(r"\d{4}-\d{2}-\d{2}", str(i.get("updated") or i.get("created") or ""))
+    return m.group(0) if m else ""
+
+
+_FLAG = re.compile(r"(?<![\w-])--[A-Za-z][\w-]{2,}")
+
+
+def named(i: dict) -> tuple:
+    """(file names, long flags) a lesson's text names."""
+    return sorted(_file_names(i["text"])), sorted(set(_FLAG.findall(i["text"])))
+
+
+def missing_names(i: dict, files, grep) -> list:
+    """Names a lesson of this repository mentions that the repository no longer has. `files` holds the
+    tracked file names, case-folded; `grep(text)` says whether any tracked file contains the text.
+    `files` None (no repository to look in) reports nothing; `grep` None skips the flags."""
+    if files is None:
+        return []
+    names, flags = named(i)
+    out = [n for n in names if n not in files]
+    if grep is not None:
+        out += [f for f in flags if not grep(f)]
+    return out
+
+
 def always_load(items: list, repo: str) -> list:
     """Pinned items (entries first), then lessons scoped everywhere seen in two or more sessions, by n."""
     live = [i for i in items if applies(i, repo)]

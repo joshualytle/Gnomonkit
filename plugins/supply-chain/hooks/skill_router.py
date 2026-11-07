@@ -84,6 +84,38 @@ def match(rules: list, tool: str, command: str, path: str, cwd: str) -> list:
     return out
 
 
+OVERRIDES = os.path.join(".claude", "gnomonkit-skills.json")
+
+
+def project_overrides(cwd: str) -> dict:
+    """The project's .claude/gnomonkit-skills.json, read as in core: walk up to the repository root."""
+    d = os.path.abspath(cwd) if cwd else ""
+    while d:
+        try:
+            with open(os.path.join(d, OVERRIDES), encoding="utf-8") as fh:
+                skills = (json.load(fh) or {}).get("skills") or {}
+            return {str(k).strip().lower(): ("off" if v is False else str(v).strip())
+                    for k, v in skills.items() if v is not None} if isinstance(skills, dict) else {}
+        except OSError:
+            pass
+        except (ValueError, AttributeError):
+            return {}
+        up = os.path.dirname(d)
+        if os.path.exists(os.path.join(d, ".git")) or up == d:
+            return {}
+        d = up
+    return {}
+
+
+def override_for(overrides: dict, skill: str, plugin: str) -> str:
+    names = [skill] if ":" in skill else ["%s:%s" % (plugin, skill), skill]
+    return next((overrides[n.lower()] for n in names if overrides.get(n.lower())), "")
+
+
+def _is_off(value: str) -> bool:
+    return value.lower() in ("off", "disabled", "false", "no")
+
+
 def _already_fired(session: str, skill: str, phase: str = "pre") -> bool:
     """One suggestion per skill per phase per sitting, recorded in a per-session, per-plugin file."""
     if not session:
@@ -120,6 +152,8 @@ PHRASING = {   # names the load: "evaluate against this skill" invites an answer
     "post": ("Load this skill with the Skill tool (skip it if already loaded this session), "
              "check what you JUST DID against it, and correct it now if it applies:"),
 }
+OVERRIDDEN = ("This project overrides the central skill for this step (.claude/gnomonkit-skills.json); "
+              "follow its guidance instead:")
 
 
 def main() -> int:
@@ -135,16 +169,28 @@ def main() -> int:
     path = str(ti.get("file_path") or ti.get("path") or "")
     if not command and not path:
         return 0
-    hits = match(load_rules(), tool, command, path, payload.get("cwd") or "")
+    cwd = payload.get("cwd") or ""
+    hits = match(load_rules(), tool, command, path, cwd)
+    # the project has the last word: a skill it turned off is skipped, one it replaced gets its pointer
+    ov = project_overrides(cwd) if hits else {}
+    said = {r["skill"]: override_for(ov, r["skill"], "supply-chain") for r in hits}
+    hits = [r for r in hits if not _is_off(said[r["skill"]])]
     fresh = [r for r in hits if not _already_fired(payload.get("session_id") or "", r["skill"], phase)]
     if not fresh:
         return 0
-    lines = []
+    lines, redirected = [], []
     for r in fresh:
-        lines.append("  skill: %s" % (r["skill"] if ":" in r["skill"] else "supply-chain:" + r["skill"]))
+        name = r["skill"] if ":" in r["skill"] else "supply-chain:" + r["skill"]
+        if said[r["skill"]]:
+            redirected.append("  %s: %s" % (name, said[r["skill"]]))
+            continue
+        lines.append("  skill: %s" % name)
         lines.append("    %s" % " ".join((r.get("say") or "").split()))
         lines.append("    its stated trigger: %s" % " ".join((r.get("when") or "").split()))
-    out = {"hookEventName": event, "additionalContext": PHRASING[phase] + "\n" + "\n".join(lines)}
+    parts = [PHRASING[phase] + "\n" + "\n".join(lines)] if lines else []
+    if redirected:
+        parts.append(OVERRIDDEN + "\n" + "\n".join(redirected))
+    out = {"hookEventName": event, "additionalContext": "\n".join(parts)}
     # no permissionDecision: "allow" would skip the user's permission prompt
     print(json.dumps({"hookSpecificOutput": out}))
     return 0

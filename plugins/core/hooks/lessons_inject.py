@@ -71,10 +71,41 @@ def _safe(sid: str) -> str:
     return "".join(ch for ch in str(sid) if ch.isalnum() or ch in "-_")[:80] or "unknown"
 
 
-def block(L, header: str, items: list, repo: str) -> str:
+def _repo_probe(cwd: str):
+    """(tracked file names, grep) for the repository at cwd, or (None, None) when it is not one or git
+    is missing. Built lazily and only for lessons scoped to this repository."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", cwd, "ls-files", "-z"], capture_output=True, timeout=10)
+        if r.returncode != 0:
+            return None, None
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    files = {os.path.basename(p).casefold() for p in r.stdout.decode("utf-8", "replace").split("\0") if p}
+
+    def grep(text: str) -> bool:
+        try:
+            g = subprocess.run(["git", "-C", cwd, "grep", "-q", "-F", "-e", text], capture_output=True, timeout=10)
+            return g.returncode != 1               # 0 found; anything but "no match" is not evidence
+        except (OSError, subprocess.SubprocessError):
+            return True
+    return files, grep
+
+
+def block(L, header: str, items: list, repo: str, cwd: str = "") -> str:
     lines = [header]
+    probe = None
     for i in items:
-        lines.append("  %s %s" % (L.tag(i, repo), " ".join(i["text"].split())))
+        tag, day = L.tag(i, repo), L.dated(i)
+        if day:
+            tag = tag[:-1] + " · %s]" % day
+        note = ""
+        if cwd and L.here(i, repo):
+            probe = probe or _repo_probe(cwd)
+            gone = L.missing_names(i, *probe)
+            if gone:
+                note = " (CHECK: this repo no longer has %s; the lesson may be stale)" % ", ".join(gone)
+        lines.append("  %s %s%s" % (tag, " ".join(i["text"].split()), note))
     lines.append(FOOTER)
     text = "\n".join(lines)
     return text if len(text) <= BLOCK_MAX else text[:BLOCK_MAX].rstrip() + " ..."
@@ -135,7 +166,7 @@ def decide(data: dict, now: float | None = None) -> tuple:
                        {"ts": H.now_iso(now), "session": sid, "event": event, "ids": ids})
     except Exception:  # noqa: BLE001 - the log is a nicety
         pass
-    return event, block(L, header, picks, repo), ids
+    return event, block(L, header, picks, repo, cwd), ids
 
 
 def main() -> int:

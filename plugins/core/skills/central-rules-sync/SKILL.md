@@ -1,4 +1,5 @@
 ---
+name: central-rules-sync
 description: Activates when writing or changing a rule or lesson, setting up a repo, seeing a stale-plugin warning, or about to write something portable in a project-local file.
 ---
 
@@ -35,7 +36,7 @@ Two failure modes to watch for:
   protocol, a language, a tool or an operating system rather than *this product*, it is portable.
 - **Central rule copied locally.** A project restating a central rule in its own words forks it:
   the two drift, and nobody knows which is current. Link to it instead, and delete the local copy
-  when you find one.
+  when you find one, unless some contributors work without the plugin (see below).
 
 When a rule is genuinely both — a portable trap plus a project-specific call site — put the rule
 centrally and leave a one-line pointer locally with the file and line the project has to care about.
@@ -58,6 +59,31 @@ When a lesson would be true on another project, it belongs centrally, not here.
   overlay, then the shared core. A project may override a central rule, but it must say that it is
   overriding and why — silently contradicting the centre is how two machines end up behaving
   differently.
+- **Say it where the router can read it too.** Prose in CLAUDE.md explains the override; the skill
+  router only reads `.claude/gnomonkit-skills.json`. Add `{"skills": {"<skill>": "off"}}` to stop its
+  suggestion, or `"see <path>"` to point it at the project's own rule instead. Tooling the project
+  uses in place of a generic step (its tracker, PR command, commit convention, worktree command) goes
+  in the same file's `tooling` table (docs/PROFILES.md, "A project's own tooling").
+
+## When not every contributor loads the plugin
+
+A pointer to a central skill only works for people whose agent loads that skill. In a shared repo
+where some contributors, or their agents, run without the plugin, replacing a local rule with a
+pointer deletes the rule for them. There the project copy stays authoritative:
+
+- **Keep the local rule, and make the central skill the "see also".** Write the rule in full, in the
+  project's own words, in `CLAUDE.md` or `.claude/skills/`, and end it with a line such as "Also
+  covered by the Gnomonkit core skill `<skill>`." Do not delete it in favour of a pointer.
+- **Declare the plugins, with a fallback.** Put the marketplaces in `.claude/settings.json` so
+  contributors who use them get them, and say in `CLAUDE.md` that the project's rules stand on their
+  own without them.
+- **Keep the copy honest.** When the central rule changes, bring the local copy into line in the
+  pull request that notices the difference. The copy may say less, but it must not contradict.
+- **Say so where the router can read it.** Add a `contributors` entry to the `tooling` table in
+  `.claude/gnomonkit-skills.json`, for example
+  `{"tooling": {"contributors": "mixed: some run without the plugin; local rules stay authoritative"}}`.
+  Session start shows it, and the router adds it to this skill's suggestion, so an agent in that
+  repo keeps the local copies instead of deleting them.
 
 ## Staying current
 
@@ -85,7 +111,8 @@ When a session learns something portable:
    skill list changes — that description is how the plugin advertises what it covers.
 4. Open a pull request. Never push to `main` directly. A contribution to the shared core must pass
    its leak gates.
-5. In the project that earned it, keep only a pointer, if anything.
+5. In the project that earned it, keep only a pointer, if anything; keep a full copy instead when
+   not every contributor there loads the plugin.
 
 Do this in the session that learned it. A lesson deferred to "session close" is a lesson lost when
 the window ends, and the next repo repeats the failure.

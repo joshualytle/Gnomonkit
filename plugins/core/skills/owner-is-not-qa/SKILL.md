@@ -1,4 +1,5 @@
 ---
+name: owner-is-not-qa
 description: Activates when a feature or screen is about to be handed over, you write 'please test', before pushing to a PR branch, or when a model is being calibrated.
 ---
 

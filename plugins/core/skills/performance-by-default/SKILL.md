@@ -1,4 +1,5 @@
 ---
+name: performance-by-default
 description: Activates when writing or reviewing a loop over files, rows or items, a per-item process spawn, a progress notifier, or when the UI freezes or a pass is slow.
 ---
 

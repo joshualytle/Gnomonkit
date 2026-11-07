@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "destructive_interlock.py")
@@ -150,12 +151,28 @@ CASES = [
 ]
 
 
-def run(cmd, tool="Bash"):
+# The hook reads the user's curated memory when it blocks. A test that reads the real folder depends
+# on whatever other sessions have written there, so every case points the hook at a folder that
+# holds nothing; the cases that need a memory file build their own.
+EMPTY_STORE = os.path.join("does", "not", "exist", "*.md")
+NO_MEMORY = dict(os.environ, GNOMONKIT_MEMORY_GLOB=EMPTY_STORE)
+
+FAILED = []
+
+
+def run(cmd, tool="Bash", env=None):
     payload = ({"tool_name": tool, "tool_input": {"command": cmd}}
                if cmd is not None else {"tool_name": "Read", "tool_input": {}})
-    p = subprocess.run([sys.executable, HOOK], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=120)
+    p = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", env=env or NO_MEMORY, timeout=120)
     return p.returncode, p.stderr
+
+
+def record(ok, want, got, name, err=""):
+    """One line per miss, starting with FAILED, so a captured tail names the case and its want/got."""
+    if not ok:
+        FAILED.append("FAILED: %s: want=%s got=%s%s" % (
+            name, want, got, (" stderr=" + repr(err.strip()[-200:])) if err and err.strip() else ""))
 
 
 fails = 0
@@ -165,9 +182,8 @@ for name, want, cmd in CASES:
     rc, err = run(cmd)
     ok = rc == want
     fails += 0 if ok else 1
+    record(ok, want, rc, name, err)
     print(f"  {'ok ' if ok else 'XX ':<4s}{want:<6d}{rc:<5d}{name}")
-    if not ok and err:
-        print(f"       {err.strip().splitlines()[:2]}")
 
 # The shell decides what a backtick means: substitution in bash, an escape in PowerShell.
 for name, want, cmd, tool in [
@@ -178,20 +194,35 @@ for name, want, cmd, tool in [
     rc, err = run(cmd, tool)
     ok = rc == want
     fails += 0 if ok else 1
+    record(ok, want, rc, name, err)
     CASES.append((name, want, cmd))
     print(f"  {'ok ' if ok else 'XX ':<4s}{want:<6d}{rc:<5d}{name}")
 
 # The block must survive the lesson store being unavailable -- an interlock that
 # fails open when its index is down is not an interlock.
-env = dict(os.environ, GNOMONKIT_MEMORY_GLOB=os.path.join("does", "not", "exist", "*.md"))
-p = subprocess.run([sys.executable, HOOK],
-                   input=json.dumps({"tool_name": "Bash",
-                                     "tool_input": {"command": "zpool destroy tank"}}),
-                   capture_output=True, text=True, env=env, timeout=120)
-ok = p.returncode == BLOCK and "enumerate before destroying" in p.stderr
+rc, err = run("zpool destroy tank", env=NO_MEMORY)
+ok = rc == BLOCK and "enumerate before destroying" in err
 fails += 0 if ok else 1
-print(f"  {'ok ' if ok else 'XX ':<4s}{'2':<6s}{p.returncode:<5d}"
+record(ok, BLOCK, rc, "blocks even when the lesson store is unreachable", err)
+print(f"  {'ok ' if ok else 'XX ':<4s}{'2':<6s}{rc:<5d}"
       f"blocks even when the lesson store is unreachable")
 
-print(f"\n  {len(CASES) + 1 - fails}/{len(CASES) + 1}")
+# A lesson with characters the console cannot show must not turn the block into a crash: the
+# command is still refused and the lesson still printed.
+with tempfile.TemporaryDirectory() as store:
+    with open(os.path.join(store, "lesson.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\nname: lesson\ndescription: zpool destroy tank → enumerate pools first “via” status\n---\n"
+                 "zpool destroy tank enumerate pools status\n")
+    env = dict(os.environ, GNOMONKIT_MEMORY_GLOB=os.path.join(store, "*.md"), PYTHONIOENCODING="ascii")
+    rc, err = run("zpool destroy tank", env=env)
+ok = rc == BLOCK and "enumerate before destroying" in err
+fails += 0 if ok else 1
+record(ok, BLOCK, rc, "blocks when a lesson holds characters the console cannot show", err)
+print(f"  {'ok ' if ok else 'XX ':<4s}{'2':<6s}{rc:<5d}"
+      f"blocks when a lesson holds characters the console cannot show")
+
+total = len(CASES) + 2
+for line in FAILED:
+    print(line)
+print(f"\n  {total - fails}/{total}")
 sys.exit(1 if fails else 0)

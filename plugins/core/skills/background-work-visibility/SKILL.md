@@ -1,4 +1,5 @@
 ---
+name: background-work-visibility
 description: Activates when adding a background job, queue, scheduler or progress indicator, or when a user reports 'nothing happened' or a job that never seems to run.
 ---
 

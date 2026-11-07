@@ -1,4 +1,5 @@
 ---
+name: web-page-baseline
 description: Activates when adding or editing a page, route or layout on a web project, or adding a third-party script, font, image or API origin.
 ---
 

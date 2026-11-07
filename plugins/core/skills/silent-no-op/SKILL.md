@@ -1,4 +1,5 @@
 ---
+name: silent-no-op
 description: Activates when building or reviewing a loop, batch job or scheduled automation, or when a run succeeded but its expected side effect is missing: check counts, not exit status.
 ---
 

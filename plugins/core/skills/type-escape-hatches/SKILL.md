@@ -1,4 +1,5 @@
 ---
+name: type-escape-hatches
 description: Activates when writing dynamic, any, object, a raw generic or a cast to satisfy a signature, or when a feature is broken in the app while its unit tests are green.
 ---
 
@@ -39,8 +40,8 @@ refused to compile the line.
 The escape hatch does not fail loudly at the boundary. It fails at whatever
 call site first needs the thing the compiler stopped checking — often deep
 inside a `try`, where the catch converts it into a plausible-sounding message
-about something else. "Sync failed, check your connection" is what a
-`NoSuchMethodError` looked like from the outside.
+about something else. A `NoSuchMethodError` can surface as "Sync failed,
+check your connection".
 
 Language-specific traps worth knowing, all of the same shape:
 

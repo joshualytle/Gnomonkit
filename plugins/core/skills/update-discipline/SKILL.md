@@ -1,4 +1,5 @@
 ---
+name: update-discipline
 description: Activates when asked to check for, vet or apply an update, evaluate a Renovate/Dependabot PR, or bump any dependency, chart, image or tool version.
 ---
 

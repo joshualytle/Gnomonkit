@@ -101,11 +101,80 @@ def case_fetch_failure_silent(root):
 def case_notice_text(root):
     line = pf.notice([("alpha", MK, "1.2.0", "1.3.0"), ("beta", MK, "0.1.0", "0.2.0")])
     ok = ("alpha 1.2.0 -> 1.3.0" in line and "beta 0.1.0 -> 0.2.0" in line
-          and line.count("/plugin marketplace update " + MK) == 1
           and line.count("claude plugin marketplace update " + MK) == 1
           and "claude plugin update alpha@" + MK in line and "claude plugin update beta@" + MK in line
-          and "/reload-plugins" in line and "restart for startup blocks" in line and "\n" not in line)
+          and "Agent: run this yourself" in line and "\n" not in line
+          and "/plugin marketplace update" not in line)
     return ok, line
+
+
+def with_entrypoint(value, fn):
+    old = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+    if value is None:
+        os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+    else:
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = value
+    try:
+        return fn()
+    finally:
+        if old is None:
+            os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        else:
+            os.environ["CLAUDE_CODE_ENTRYPOINT"] = old
+
+
+def read_state(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def case_advice_matches_the_client(root):
+    stale = [("alpha", MK, "1.0.0", "1.1.0")]
+    cli = with_entrypoint("cli", lambda: pf.notice(stale))
+    vscode = with_entrypoint("claude-vscode", lambda: pf.notice(stale))
+    cli_adv = with_entrypoint("cli", pf.apply_advice)
+    vs_adv = with_entrypoint("claude-vscode", pf.apply_advice)
+    ok = ("run /reload-plugins" in cli and "run /reload-plugins" in cli_adv
+          and "no /reload-plugins" in vscode and "new session loads" in vscode and "reopen" in vs_adv
+          and "run /reload-plugins" not in vscode and "claude plugin update alpha@" + MK in vscode)
+    return ok, (cli, vscode)
+
+
+def case_user_sees_no_agent_instructions(root):
+    shown = pf.user_text(pf.notice([("alpha", MK, "1.0.0", "1.1.0")]))
+    return shown == "Plugin update pending: alpha 1.0.0 -> 1.1.0." and "claude plugin" not in shown, shown
+
+
+def case_user_hears_once_per_session_per_day(root):
+    import contextlib
+    import io
+
+    def run(session, ent):
+        buf = io.StringIO()
+        line = pf.notice([("alpha", MK, "1.0.0", "1.1.0")])
+        with contextlib.redirect_stdout(buf):
+            with_entrypoint(ent, lambda: pf.emit("UserPromptSubmit", line, session))
+        return json.loads(buf.getvalue())
+
+    results = []
+    for ent in ("cli", "claude-vscode"):
+        sid = "sess-" + ent
+        first, second, other = run(sid, ent), run(sid, ent), run(sid + "-b", ent)
+        results.append("systemMessage" in first and "systemMessage" not in second and "systemMessage" in other
+                       and "Agent: run this yourself" in second["hookSpecificOutput"]["additionalContext"])
+        state = read_state(pf.session_state_path(sid))
+        state["shown"] = "2000-01-01"                    # an earlier day: the user hears again today
+        pf.write_session_state(sid, state)
+        results.append("systemMessage" in run(sid, ent))
+    return all(results), results
+
+
+def case_snapshot_keeps_the_shown_day(root):
+    proj = os.path.join(root, "proj")
+    home = make_home(root, proj, {"user": {"alpha@" + MK: True}}, {"alpha@" + MK: [entry("user", "1.0.0")]})
+    pf.user_may_hear("s9")
+    pf.take_snapshot(home, proj, "s9")
+    return pf.user_may_hear("s9") is False, read_state(pf.session_state_path("s9"))
 
 
 def case_script_runs_offline(root):
@@ -132,8 +201,8 @@ def case_script_prints_when_stale(root):
                        capture_output=True, text=True, env=env, timeout=30)
     try:
         out = json.loads(p.stdout)
-        ok = (p.returncode == 0 and "alpha 1.0.0 -> 1.1.0" in out["systemMessage"]
-              and out["hookSpecificOutput"]["additionalContext"] == out["systemMessage"])
+        ok = (p.returncode == 0 and out["systemMessage"] == "Plugin update pending: alpha 1.0.0 -> 1.1.0."
+              and "claude plugin update alpha@" + MK in out["hookSpecificOutput"]["additionalContext"])
     except Exception:
         ok = False
     return ok, (p.returncode, p.stdout[:300], p.stderr[:300])
@@ -334,7 +403,8 @@ def case_sync_check_spawned_at_most_hourly(root):
 CASES = [case_held_update_offers_no_install_commands, case_gated_offers_the_approved_version,
          case_gated_but_not_repointed, case_unverified_is_reported_not_offered, case_sync_check_spawned_at_most_hourly,
          case_held_id_that_is_not_an_id_is_not_printed, case_reload_notice_once_per_installed_update,
-         case_old_session_snapshots_are_pruned,
+         case_old_session_snapshots_are_pruned, case_advice_matches_the_client, case_user_sees_no_agent_instructions,
+         case_user_hears_once_per_session_per_day, case_snapshot_keeps_the_shown_day,
          case_refresh_spawn_keeps_a_hidden_console, case_prompt_mid_session, case_prompt_script_is_fast_and_offline, case_behind_and_current, case_project_entry_wins, case_disabled_ignored, case_non_github_skipped,
          case_fetch_failure_silent, case_notice_text, case_script_runs_offline, case_script_prints_when_stale]
 

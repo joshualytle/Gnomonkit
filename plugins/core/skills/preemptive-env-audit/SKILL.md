@@ -1,4 +1,5 @@
 ---
+name: preemptive-env-audit
 description: Activates when provisioning a runner, VM or container, debugging 'command not found' in CI, or when a job fails on a missing tool: audit every workflow, give one checklist.
 ---
 

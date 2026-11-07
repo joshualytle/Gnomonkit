@@ -58,7 +58,8 @@ See [Getting started](../../docs/ONBOARDING.md#keeping-it-up-to-date).
 Requires Python 3 on the PATH (3.11 or newer for the TOML lockfiles) and git. Standard library only.
 The router hook suggests `patch-review` when a command moves a dependency version (`npm install
 pkg@x`, `pnpm add`, `pip install --upgrade`, `uv lock --upgrade`, `cargo update`, `flutter pub
-upgrade`, checking out a Dependabot or Renovate branch). It never blocks.
+upgrade`, checking out a Dependabot or Renovate branch). It never blocks. A project turns it off with
+`{"skills": {"supply-chain:patch-review": "off"}}` in `.claude/gnomonkit-skills.json` (see core's README).
 
 ## Settings
 

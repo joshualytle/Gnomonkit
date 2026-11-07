@@ -1,4 +1,5 @@
 ---
+name: diff-review
 description: Activates on 'review this', 'any bugs here', 'is this right', before a feature-labelled commit, or when reading someone else's branch.
 ---
 

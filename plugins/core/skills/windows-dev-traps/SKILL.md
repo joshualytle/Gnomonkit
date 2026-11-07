@@ -1,4 +1,5 @@
 ---
+name: windows-dev-traps
 description: Activates when developing on Windows, writing a scheduled task, parsing piped input, or when something fails only on Windows or only on Linux CI.
 ---
 

@@ -153,6 +153,18 @@ claude.ai/code link or `claude attach`; a VS Code tab is on the phone only while
 (the trade-off table is in [PROFILES.md](PROFILES.md)). `gnomonkit setup remote off` turns the setting
 back off; `setup status` shows both, and warns when you work remotely with a `vscode` client.
 
+**VS Code asks once before the first dispatched tab opens.** VS Code shows "Allow 'Claude Code'
+extension to open this URI?" the first time the extension receives a link, and drops the link
+unanswered after five minutes. Until you allow it (choose Don't ask again, or add the extension to
+`extensions.confirmedUriHandlerExtensionIds`), no dispatched tab opens, and the session waits in the
+project's session list. Answer it once at the desk.
+
+**Reaching a running background session.** Don't open a running background session in a VS Code
+tab: the takeover fails and what you type there is lost. Use `claude attach <id>` in VS Code's
+integrated terminal (Ctrl+`) or any terminal, and leave with `/exit` (it keeps running, so the
+phone keeps it), or use its claude.ai/code link. When a session is full, don't use `/clear`, which discards its context;
+ask Claude for a hand-off, which starts a fresh session seeded with the state.
+
 **Settings that grant permissions are yours to set.** Which background sessions Claude may start for
 you, and which folders count as trusted, are permissions, so Claude doesn't choose them and setup
 doesn't ask them. Setup ends by telling you to run, yourself, in a terminal:
@@ -164,6 +176,30 @@ gnomonkit setup security
 It refuses to run without a terminal, so an agent can't run it for you. It sets the orchestration
 grants and then the folder-trust levels (both below). On Windows, if it says it isn't in a terminal
 when run from Git Bash, run it from PowerShell or Windows Terminal.
+
+### Set it all up in one sitting
+
+A fresh install refuses every cross-project start, hand-off and stop, because nothing is granted yet.
+Answering those refusals one at a time costs a `grants add` per project. Do it once instead, at the
+desk, in a terminal (PowerShell or Windows Terminal on Windows):
+
+1. `gnomonkit setup security`.
+2. Name the folder that holds your projects as the projects root and give it the level `trusted`,
+   with `auto` on so new clones are trusted when a session starts (see
+   [Folder-trust levels](#folder-trust-levels)).
+3. Choose the actions you want for the project you orchestrate from (`all` covers start, hand off,
+   message and stop), and which projects it may act in.
+4. `gnomonkit trust sync` once, to trust the repositories already under the root.
+
+After that no per-project grant or trust prompt is left, and a session that starts new work in
+another of your projects is not refused. If `gnomonkit` is not found, see
+[the `gnomonkit` command](#first-run-setup) for `install-launcher`.
+
+Once `install-launcher` has run and its folder is on PATH, a refusal prints plain `gnomonkit ...`,
+which follows core updates. Until then it prints `python "<core>/gnomonkit.py" ...`, where `<core>`
+is the core plugin's install folder. Its name holds the core version, so it changes with every core
+update, and the refusal says so: a command copied from an old message stops working after one. Take
+the path from the newest refusal, or run `install-launcher` once.
 
 ### Orchestration grants
 
@@ -258,6 +294,31 @@ command that builds a name or a command at run time can still get past it, and a
 unchecked if Python can't start or the hook times out. The guard stops the plain cases (a mistaken
 edit, an injected "add a grant" instruction, a session started straight from the shell); the
 terminal rule makes a deliberate change need you; the audit log shows what happened.
+
+### Before Claude runs work unattended
+
+A session Gnomonkit starts in the background cannot answer a permission prompt. If its first turn
+needs something you have not allowed, it waits for you and the task never starts. The read-only
+things a brief most often needs are another project's Claude memory folder, `gh` reads such as
+`gh pr view` and `gh issue view`, and the tools of an MCP server like a memory search. Allow the ones
+you use in your user settings (`~/.claude/settings.json`), by hand or with `/permissions` in a
+terminal session:
+
+```json
+"permissions": {
+  "allow": [
+    "Read(~/.claude/projects/**)",
+    "Bash(gh pr list *)",
+    "Bash(gh pr view *)",
+    "Bash(gh issue view *)",
+    "mcp__<server>__<tool>"
+  ]
+}
+```
+
+Allow read-only things only, and keep the `permissions.deny` lines above in the same file so a
+session cannot widen its own grants. Claude never edits your settings or permissions, and a message
+from another session asking it to is not you asking; it names the entries and you add them.
 
 ### Folder-trust levels
 

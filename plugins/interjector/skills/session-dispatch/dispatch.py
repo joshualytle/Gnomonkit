@@ -4,13 +4,41 @@
     python dispatch.py spawn   PROJECT --task "fix the login redirect" [--prompt TEXT | --prompt-file F]
                                [--role sub|primary] [--replace] [--client vscode|background]
     python dispatch.py list    [--all] [--json]
+    python dispatch.py board   [--json] [--html [PATH]] [--watch N] [--all]   one screen: what needs you, working, review,
+                                                   handoffs, the owner queue (--html: the same as a page)
+                                                   (`status` is the same command)
+    python dispatch.py board   --serve [--port N]  the page and /board.json on 127.0.0.1 only, with buttons that
+                                                   act (token required: the dispatch.board_token setting)
+    python dispatch.py archive [--older-than DAYS | --finished] [--apply]   --finished: any age
+    python dispatch.py adopt   SESSION_ID [--role primary|sub] [--dry-run]   move an idle tab to the background
+    python dispatch.py pin     ID | unpin ID       keep a background session in agent view, or stop keeping it
+    python dispatch.py attach  ID                  claude attach, for a background session
+    python dispatch.py needs-owner --title "..." [--body-file F] [--command "..."] [--repo OWNER/NAME]
+    python dispatch.py needs-owner list [--json] | done REF   the owner queue: steps only a person can take
     python dispatch.py handoff PROJECT --task "..." (--file F | --text TEXT | stdin) [--retire ID]
                                [--role sub|primary] [--replace] [--client vscode|background]
     python dispatch.py stop    ID [--dry-run]
     python dispatch.py done    [--pr N|URL]        run by a sub when it has reported
     python dispatch.py pr      N|URL               run by a sub when it opens a pull request
     python dispatch.py stop-finished [--dry-run]   stop the subs that are finished
+    python dispatch.py close   NAME|ID [--dry-run]  stop a sub and clean up what it left
+    python dispatch.py sweep   [--apply] [--only ID]   the close rules over everything dispatch knows
+    python dispatch.py label   WORKTREE [--session ID]  say which session a worktree was made for
     python dispatch.py naming  [--json]            the session naming scheme in effect
+    python dispatch.py revive  [--dry-run] [--all] [--only ID]    resume the sessions a restart ended
+    python dispatch.py revive  --install | --uninstall [--dry-run]   what runs it at login (Windows task,
+                               systemd user unit, launchd agent)
+    python dispatch.py revive  --status [--json]   what the last run resumed, and what it could not
+    python dispatch.py spawn|handoff|stop|revive ... --host NAME     the same, on another machine over ssh
+    python dispatch.py list    [--host NAME | --local]             every machine's sessions, one table
+
+OTHER MACHINES (interjector/hosts.py, docs/MULTI-HOST.md). The user lists their machines in their own settings
+([[dispatch.hosts]] in the profile, or GNOMONKIT_DISPATCH_HOSTS as JSON): a name, how to reach it
+(`user@host` or `ssh -p N user@host`) and the dispatch command there. --host runs the same command through
+ssh with the brief on stdin; that machine's own trust levels, grants and cap decide, since over ssh it has no
+terminal and its grants apply. `list` and the board merge every host's `claude agents --json --all` into one
+view with a host column, name each running background primary's route from the Claude app, and show what each
+host's last revive resumed and could not. A host that cannot be reached is named, never fatal.
 
 PROJECT is a folder path, or a name looked up one level deep under the projects root: the
 interjector plugin's `projects_root` option (CLAUDE_PLUGIN_OPTION_PROJECTS_ROOT), else
@@ -72,7 +100,9 @@ command that claims it, and once the session has started the item gets a comment
 handoff's comment carries the handoff text too). A closed item is refused; a failed comment is
 reported, not fatal. The item is read only after the level, the grants and the name and role checks
 allowed the spawn or handoff, so a refusal makes no call to GitHub. With only --work the session is
-named from the item's title, so the checks of that name follow the read.
+named from the item's title, so the checks of that name follow the read. Without --work, a spawn or
+handoff that starts prints a warning (the task is tracked nowhere, and the `gnomonkit work new`
+command); --no-work "reason" silences it for a genuinely one-off sub. Never a refusal.
 
 ROLES (interjector/roles.py). spawn starts a sub, titled `sub:<parent>/<task>` after the requesting
 session's task; --role primary starts a primary, titled `<repo>:<task>`, and is refused while another
@@ -97,8 +127,8 @@ for "any" wherever the `code` command is found: the CLI refuses to resume a sess
 background job ("That session is running in the background"), so a tab can never take one over, and a
 message typed into such a tab is lost. No background slot and no watcher. A background session is started
 with --remote-control when that setting is on (remote_control_name), because the setting alone only
-connects interactive sessions. Every
-primary's brief tells it not to run EnterWorktree, which would move its conversation out of the
+connects interactive sessions. Every brief (a primary's and a sub's)
+tells it not to run EnterWorktree; for a primary it would move its conversation out of the
 project's session list, and a parked one to end its first turn with a short report. A handoff that retires a tab (an IDE,
 desktop or terminal session, not a background one) stops nothing and needs no stop grant: the tab is
 recorded as retired, so it no longer counts as the project's primary, and the user closes it.
@@ -119,8 +149,39 @@ a running one is refused, since `--resume` on a running session starts a copy. -
 one and then stops the old one (`claude stop`, nothing deleted), so a start that fails leaves the old one
 running. A sub that finished and stopped frees its title. IDs may be given as `list` shows them.
 
+AFTER A RESTART. A restart (or signing out) ends every background session, and Claude Code's daemon does
+not bring them back. `revive` resumes the ones dispatch started that it ended (interjector/revive.py
+decides which: still live by the records, no process now, mid-turn or waiting on the user when the
+computer went down), each from its own folder with `claude --bg --resume <id>` and a short brief, after
+the same checks as a spawn there (trust level, grants with the session that started it as the asker,
+Claude Code's folder trust, the cap). Never one that reported done, merged, was stopped or retired, or is
+a tab. The interjector's watch loop runs it once when it starts; `revive --install` registers a Windows
+logon task that runs it hidden. A second run finds them running and does nothing. What it did goes to the
+audit log and `list`; a resume that fails or is refused runs the user's [dispatch] alert_command.
+
+CLEANUP (interjector/cleanup.py). `close` stops one sub (after the same grant check as a park) and deals
+with what it left; `sweep` runs the same rules over every session roles.json knows, the worktrees under
+dispatch.worktrees_root (default the projects root) and expired scratch folders, as a dry run unless
+--apply. SAFE: the stop of a settled sub; a worktree labelled for it (ij_labels: a file in the worktree's git
+admin folder) that is clean with every commit on the target branch, moved to the holding area and pruned;
+its local branch, and its remote branch once its pull request merged; scratch folders labelled for it; its
+interjector notes. Unfinished work (a dirty or unmerged worktree, an open pull request, a sub that stopped
+before it reported done) is kept and handed to the project's primary, once per item. Anything of a primary,
+a tab, a busy session or one waiting on the user, and anything unlabelled, is kept and listed. Transcripts
+are never touched. dispatch.cleanup (off, the default; safe; ask) decides what happens automatically when a
+sub settles and stop-finished stops it: off and ask only record the leftovers, safe acts on SAFE.
+
 --dry-run prints the level, the grant decision, the command, the brief path, the count and the folder's
 trust, and starts nothing.
+ARCHIVE (interjector/archive.py). The session list keeps every session for good, so `archive` takes the
+old finished ones out of it: a sub that reported done or whose pull request merged, or a primary a handoff
+retired, that dispatch started with --bg, that nothing runs, that ended at least `--older-than` days ago
+(default dispatch.archive_after_days, else 14) and that left no unfinished work. Never a tab, a session
+dispatch did not start, one that runs, or one with no recorded end time. Each is removed with `claude rm`
+after the same grants check as a park and a copy of its transcript in dispatch/archive/. A dry run unless
+--apply, with a count. `sweep` does the same after its own pass when dispatch.archive_after_days is above 0
+(off by default). Every removal goes to the audit log.
+
 Standard library only. Exit 0 on success, 2 on a refusal, 1 when claude itself failed.
 """
 from __future__ import annotations
@@ -145,7 +206,17 @@ sys.path.insert(0, str(_PLUGIN / "hooks"))
 import gk_grants as GR  # noqa: E402
 import gk_trust as TR  # noqa: E402
 import ij_naming as N  # noqa: E402
+import ij_labels as LB  # noqa: E402
+from interjector import archive as AR  # noqa: E402
+from interjector import backends as BK  # noqa: E402
 from interjector import board as B  # noqa: E402
+from interjector import boardserver as BS  # noqa: E402
+from interjector import cleanup as C  # noqa: E402
+from interjector import cockpit as K  # noqa: E402
+from interjector import hosts as H  # noqa: E402
+from interjector import ownerq as OQ  # noqa: E402
+from interjector import plans as PL  # noqa: E402
+from interjector import revive as RV  # noqa: E402
 from interjector import roles as R  # noqa: E402
 
 DEFAULT_MAX = 8
@@ -159,6 +230,7 @@ FIRST_PROMPT = ("Your task brief is in {path}. Read it first and work from it; i
                 "the session that started you knows about this task.")
 RESUME_PROMPT = ("A new brief for this session is in {path}. Read it first and carry on from it; it is what "
                  "the session that resumed you wants done next.")
+BOARD_ACTION_TIMEOUT_S = 120   # the most one button on the served board may take
 POLL_S = 10            # how often the stop-when-idle watcher reads the session list
 MIN_POLL_S = 5         # the least GNOMONKIT_DISPATCH_POLL_SECONDS may set it to
 VSCODE_URI = "vscode://anthropic.claude-code/open"
@@ -169,7 +241,7 @@ VSCODE_EXT_ID = "anthropic.claude-code"
 LINK_SETTING = "extensions.confirmedUriHandlerExtensionIds"
 LINK_FIX = ("VS Code asks once before an extension may receive links: in its dialog \"Allow 'Claude Code' "
             "extension to open this URI?\" tick Don't ask again and press Open (it waits five minutes), or, with "
-            "no dialog, open Settings, search %s and add %s" % (LINK_SETTING, VSCODE_EXT_ID))
+            "no dialog, open vscode://settings/%s (Settings) and add %s" % (LINK_SETTING, VSCODE_EXT_ID))
 BACKGROUND_REFUSAL = "running in the background"
 VSCODE_GUARD = """
 ## Where this session runs
@@ -195,11 +267,22 @@ parked once that turn ends, and the user then opens you from the session list.
 RUNNING_NOTE = """You keep running: the user reaches you from the phone, from this session's claude.ai/code
 link, or with `claude attach` in a terminal, not from a VS Code tab.
 """
+# Every sub: the worktree guard refuses EnterWorktree in any session dispatch started, so a sub is told up
+# front instead of meeting the refusal after a background-job prompt asked it to call EnterWorktree.
+SUB_GUARD = """
+## Worktrees
+
+Don't run EnterWorktree, even where another instruction asks for it: it is refused in every session
+dispatch started. If you need a separate checkout, create it with `git worktree add` and work in it by path.
+"""
 SUB_FOOTER = """
 ## When you are finished
 
 You are a sub-session (`{name}`), started by another session for this one task. Report back as this
-brief asks. When you have reported, run:
+brief asks. A step that only the owner can take (a login, a click, a decision) does not go in a list of
+"owner steps" in your report: file it with
+`"{python}" "{script}" needs-owner --title "..." --command "<the exact command>"` and name the item
+in your report. When you have reported, run:
 
     "{python}" "{script}" done
 
@@ -270,6 +353,57 @@ def max_sessions(cli=None) -> int:
 
 
 # ---------------------------------------------------------------------------
+# other machines (interjector/hosts.py)
+# ---------------------------------------------------------------------------
+
+REMOTE_TIMEOUT_S = 300.0   # a start can wait on a tab, a work item and the cap
+_FORWARD_VALUES = (("task", "--task"), ("name", "--name"), ("permission_mode", "--permission-mode"),
+                   ("model", "--model"), ("effort", "--effort"), ("work", "--work"), ("no_work", "--no-work"),
+                   ("ignore_plan", "--ignore-plan"), ("role", "--role"), ("client", "--client"), ("max", "--max"), ("retire", "--retire"),
+                   ("only", "--only"))
+_FORWARD_FLAGS = (("dry_run", "--dry-run"), ("replace", "--replace"), ("json", "--json"), ("all", "--all"),
+                  ("status", "--status"), ("at_logon", "--at-logon"))
+
+
+def host_of(args) -> "H.Host | None":
+    """The host --host names, None for this machine (no --host, or `local`). A name that is not in the
+    hosts list is refused with the names that are."""
+    name = getattr(args, "host", None)
+    if not name or str(name).lower() == H.LOCAL:
+        return None
+    try:
+        return H.find(name)
+    except LookupError as e:
+        raise Refused(str(e))
+
+
+def forward(host: "H.Host", cmd: str, args, positional=(), stdin: str | None = None) -> int:
+    """Run `cmd` with the same options on `host`, over ssh, through the dispatch installed there. The brief
+    goes on stdin, never on a command line. What it prints is passed through and its exit code is ours; the
+    host's own trust levels, grants and cap decide, as they do for a spawn there."""
+    argv = [cmd, *[str(p) for p in positional]]
+    for attr, flag in _FORWARD_VALUES:
+        v = getattr(args, attr, None)
+        for one in (v if isinstance(v, list) else [v]):
+            if one not in (None, "", False):
+                argv += [flag, str(one)]
+    for attr, flag in _FORWARD_FLAGS:
+        if getattr(args, attr, False) is True:
+            argv.append(flag)
+    if not getattr(args, "dry_run", False):
+        GR.audit_append({"event": "remote", "action": cmd, "host": host.name, "to": str(positional[0]) if positional else None,
+                         "requester": os.environ.get("CLAUDE_CODE_SESSION_ID") or None})
+    rc, out, err = H.run(host, host.dispatch, argv, stdin=stdin, timeout=REMOTE_TIMEOUT_S)
+    if out:
+        print(out, end="" if out.endswith("\n") else "\n")
+    if err:
+        print(err, end="" if err.endswith("\n") else "\n", file=sys.stderr)
+    if rc == 255 and not out:
+        print(f"{host.name}: nothing was started; ssh could not reach it or run the command (exit 255)", file=sys.stderr)
+    return rc
+
+
+# ---------------------------------------------------------------------------
 # projects
 # ---------------------------------------------------------------------------
 
@@ -289,8 +423,17 @@ def trust_state(project: Path) -> bool | None:
 
 def trust_fix(project) -> str:
     """What the user runs so claude --bg accepts `project`: `gnomonkit trust sync` when the project is a
-    repository under a `trusted` root that qualifies, else accepting Claude Code's prompt once."""
+    repository under a `trusted` root that qualifies, else accepting Claude Code's prompt once. For a linked
+    worktree both name its main checkout: Claude Code never asks inside a worktree, so the fix is there."""
+    try:
+        main = TR.main_checkout(TR.repo_root_of(str(project)) or project)
+    except Exception:  # noqa: BLE001
+        main = None
+    if main:
+        project = main
     plain = TRUST_FIX.format(project=project)
+    if main:
+        plain += " (it is the main checkout of that worktree; Claude Code shows no trust prompt inside a worktree)"
     try:
         levels = TR.load_levels()
         repo = TR.repo_root_of(str(project))
@@ -394,6 +537,8 @@ def naming_note() -> str:
 def is_active_background(e: dict) -> bool:
     if e.get("kind") != "background":
         return False
+    if not RV.has_process(e):   # a restart leaves a session's last state (blocked, working) with no process
+        return False
     if str(e.get("state") or "").lower() in FINISHED:
         return False
     return B._state(e) != "ended"
@@ -453,14 +598,17 @@ def model_effort(args, role: str | None) -> tuple:
     return tuple(out)
 
 
-def remote_control_name(name: str | None) -> str | None:
+def remote_control_name(name: str | None, force: bool = False) -> str | None:
     """The Remote Control name a background session is started with, or None for none. Claude Code's
     remoteControlAtStartup only connects new *interactive* sessions, so a `claude --bg` session never
     reaches the phone unless it is started with --remote-control; this follows that setting (user scope,
     CLAUDE_CONFIG_DIR honoured) so the subs and primaries dispatch starts are reachable the same way
-    the user's own sessions are. CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off for every session."""
+    the user's own sessions are. CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off for every session.
+    `force`: on whatever that setting says (a primary left running, reachable only through it)."""
     if os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "").strip().lower() in ("1", "true", "yes"):
         return None
+    if force:
+        return name or "dispatch"
     cfg = Path(os.environ["CLAUDE_CONFIG_DIR"]) if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude"
     try:
         wanted = json.loads((cfg / "settings.json").read_text(encoding="utf-8")).get("remoteControlAtStartup")
@@ -474,7 +622,8 @@ def build_command(base: list[str], name: str | None, brief: Path, permission_mod
                   remote: str | None = None) -> list[str]:
     # The prompt goes first: --add-dir takes a list, so anything positional after it would be read as
     # one more directory.
-    if resume:      # the same session, under its own id and title, with the new brief as its next prompt
+    if resume:      # the same conversation and title, with the new brief as its next prompt (Claude Code may
+                    # run it under a new id: launch() follows it)
         cmd = [*base, "--bg", "--resume", resume, RESUME_PROMPT.format(path=str(brief)), "--add-dir",
                str(brief.parent)]
     else:
@@ -507,13 +656,16 @@ def check_grant(action: str, target, entries, session: str | None, dry_run: bool
 
 
 def start(project: Path, name: str | None, brief_text: str, kind: str, args, retiring=None,
-          fetched=None, grants=None, resume: str | None = None, run_dir=None, role: str | None = None) -> dict:
+          fetched=None, grants=None, resume: str | None = None, run_dir=None, role: str | None = None,
+          hidden: bool = False, force_remote: bool = False, settings: tuple | None = None,
+          title: str | None = None) -> dict:
     """`retiring`: an id, or ids, of sessions about to stop, whose slots are handed over. `resume`: the id of
     a stopped session to continue instead of starting a new one. `run_dir`: where to run claude (default
-    the project folder)."""
+    the project folder). `hidden`: no console window for claude (a run with no console of its own, such as
+    the logon task's)."""
     base = B._claude_cmd()
     if not base:
-        raise Refused("the claude command was not found on PATH")
+        raise Refused(GR.CLAUDE_MISSING)
     cap = max_sessions(args.max)
     gone = {retiring} if isinstance(retiring, str) else {x for x in retiring or () if x}
     running = active_background(fetched, exclude=gone)
@@ -526,7 +678,8 @@ def start(project: Path, name: str | None, brief_text: str, kind: str, args, ret
     mode = args.permission_mode or setting("PERMISSION_MODE", "GNOMONKIT_DISPATCH_PERMISSION_MODE")
     if mode and mode not in PERMISSION_MODES:
         raise Refused(f"unknown permission mode '{mode}' (one of {', '.join(PERMISSION_MODES)})")
-    model, effort = model_effort(args, role)
+    # `settings`: (model, effort) to use instead of the role's; (None, None) keeps the session's own.
+    model, effort = settings if settings is not None else model_effort(args, role)
     folder = Path(run_dir) if run_dir else project
     trusted = trust_state(folder)
     if trusted is False and not args.dry_run and not skip_trust_check():
@@ -535,9 +688,11 @@ def start(project: Path, name: str | None, brief_text: str, kind: str, args, ret
                       f"it; nothing was started. To fix: {trust_fix(folder)}, then retry.")
     plan = {"project": str(project), "folder": str(folder), "name": name, "running": count, "cap": cap,
             "dry_run": bool(args.dry_run), "trusted": trusted, "grants": list(grants or []), "model": model,
-            "effort": effort}
-    remote = remote_control_name(name)
+            "effort": effort, "claude": base[0]}
+    remote = remote_control_name(title or name, force_remote)
     plan["remote_control"] = bool(remote)
+    if remote:
+        plan["title"] = remote          # what Remote Control, and so the phone, lists it as
     if args.dry_run:
         brief = dispatch_dir() / f"<{kind} brief>.md"
         plan.update(brief=str(brief), command=build_command(base, name, brief, mode, resume, model, effort, remote),
@@ -551,7 +706,8 @@ def start(project: Path, name: str | None, brief_text: str, kind: str, args, ret
     child_env = dict(os.environ, GNOMONKIT_NO_ONBOARDING="1", GNOMONKIT_DISPATCH_ROLE=role or R.SUB)
     try:
         r = subprocess.run(cmd, cwd=str(run_dir or project), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=SPAWN_TIMEOUT_S, env=child_env)
+                           encoding="utf-8", errors="replace", timeout=SPAWN_TIMEOUT_S, env=child_env,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0)
     except subprocess.TimeoutExpired:
         plan.update(brief=str(brief), error=f"claude --bg did not return within {SPAWN_TIMEOUT_S} s")
         return plan
@@ -783,7 +939,7 @@ def open_in_vscode(project: Path, name: str | None, brief_text: str, kind: str, 
     used and nothing keeps running unattended, so the cap does not apply."""
     base = B._claude_cmd()
     if not base:
-        raise Refused("the claude command was not found on PATH")
+        raise Refused(GR.CLAUDE_MISSING)
     mode = args.permission_mode or setting("PERMISSION_MODE", "GNOMONKIT_DISPATCH_PERMISSION_MODE")
     if mode and mode not in PERMISSION_MODES:
         raise Refused(f"unknown permission mode '{mode}' (one of {', '.join(PERMISSION_MODES)})")
@@ -794,7 +950,8 @@ def open_in_vscode(project: Path, name: str | None, brief_text: str, kind: str, 
                       f"refuse it; nothing was started. To fix: {trust_fix(project)}, then retry.")
     brief_text += VSCODE_GUARD.format(project=project)
     plan = {"project": str(project), "name": name, "client": "vscode", "dry_run": bool(args.dry_run),
-            "grants": list(grants or []), "model": model, "effort": effort, "remote_control": True}
+            "grants": list(grants or []), "model": model, "effort": effort, "remote_control": True,
+            "claude": base[0]}
     if mode:
         plan["note"] = "the permission mode applies to the first turn; the tab then runs in the mode VS Code is set to"
     session = resume or str(uuid.uuid4())
@@ -832,7 +989,7 @@ def open_in_vscode(project: Path, name: str | None, brief_text: str, kind: str, 
 def stop(session_id: str) -> str | None:
     base = B._claude_cmd()
     if not base:
-        return "the claude command was not found on PATH"
+        return GR.CLAUDE_MISSING
     try:
         r = subprocess.run([*base, "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=B.CLAUDE_TIMEOUT_S,
@@ -949,6 +1106,219 @@ def work_after_start(plan: dict, item: dict | None, project: Path, text: str) ->
 
 
 # ---------------------------------------------------------------------------
+# plans: milestones, blockers and touches, autonomy modes, the rescue ladder (interjector/plans.py)
+# ---------------------------------------------------------------------------
+
+def plan_gate(project: Path, item: dict, rescue: bool = False) -> dict | None:
+    """The scheduler's rule for `spawn --work`: an item in a plan does not start while a blocker is open, while
+    its `touches` overlap an item another session is working on, or while an earlier milestone has not passed.
+    Refused with the reasons; the plan's data when it may start (None when the item is in no plan or this core
+    has no plan commands, which never blocks)."""
+    argv = ["plan", "ready", item["ref"], "--json"] + (["--rescue"] if rescue else [])
+    rc, out, err = _work(project, *argv)
+    data = PL.parse(out)
+    if data is None:
+        return None
+    if rc == 1 and not data.get("ready", True):
+        raise Refused(f"--work {item['ref']} waits: {'; '.join(data.get('reasons') or ['the plan says not yet'])}. "
+                      "Nothing was started. `dispatch.py board` shows what each waiting item waits for; "
+                      "--ignore-plan \"why\" starts it anyway.")
+    return data if data.get("plan") else None
+
+
+def plan_brief(data: dict | None, rescue: bool) -> str:
+    if not data:
+        return ""
+    text = (f"\n## The plan\n\nThis item belongs to the plan `{data['plan']}` (autonomy: {data.get('autonomy')}). "
+            "Do only this item; other items of the plan are other sessions' work.\n")
+    if data.get("branch"):
+        text += (f"\nThe plan keeps one branch, `{data['branch']}`: base your branch on it, open your pull request "
+                 f"against it (not main) and merge your own pull request there once it is green. The owner opens "
+                 "the one pull request from the plan's branch to main when the last milestone has passed.\n")
+    if rescue:
+        text += ("\nA session started this item earlier and is gone. Read the item's comments and its Next step "
+                 "first, take the claim over (`work claim REF --take \"the earlier session is gone\"`) and carry "
+                 "on from what is done: do not redo it.\n")
+    return text
+
+
+def plan_projects(explicit: str | None = None) -> list:
+    """The folders whose plans `plan` and `revive` look after: --project, else the plan_projects setting (a list
+    separated by ; or newlines), else the current folder."""
+    raw = explicit or R.setting("plan_projects") or ""
+    paths = [p.strip() for p in re.split(r"[;\n]", raw) if p.strip()] or [os.getcwd()]
+    return [Path(p) for p in paths]
+
+
+def plans_of(project: Path, slug: str | None = None) -> list:
+    """Every plan in the project's work repository as `gnomonkit work plan show --json` gives it."""
+    rc, out, err = _work(project, "plan", "list", "--json")
+    data = PL.parse(out)
+    if rc != 0 or data is None:
+        raise Refused(f"plans of {project}: {err or 'gnomonkit work plan list returned nothing'}")
+    plans = []
+    for p in data.get("plans") or []:
+        if slug and p["plan"] != slug:
+            continue
+        rc, out, err = _work(project, "plan", "show", p["plan"], "--repo", data["repo"], "--json")
+        shown = PL.parse(out)
+        if rc == 0 and shown:
+            plans.append(shown)
+    return plans
+
+
+def live_names(entries) -> set:
+    return {str(e.get("name") or "").lower() for e in entries or [] if B._state(e) != "ended"}
+
+
+def plan_spawn(project: Path, plan: dict, item: dict, rescue: bool = False, dry_run: bool = False) -> str:
+    """Start a sub for one item through this script's own `spawn`, so the same checks and refusals apply."""
+    if dry_run:
+        return f"would start a session on #{item['number']} {item['title']}"
+    cmd = [sys.executable, str(Path(__file__).resolve()), "spawn", str(project), "--task", item["title"][:80],
+           "--work", f"{plan['repo']}#{item['number']}"] + (["--plan-rescue"] if rescue else [])
+    try:
+        r = subprocess.run(cmd, cwd=str(project), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=REMOTE_TIMEOUT_S,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"could not start #{item['number']} ({e.__class__.__name__})"
+    if r.returncode != 0:
+        return f"#{item['number']} not started: {(r.stderr or r.stdout or '').strip()[-200:]}"
+    return f"started a session on #{item['number']} {item['title']}"
+
+
+def plan_check(project: Path, plan: dict, title: str, dry_run: bool = False, force: bool = False) -> str:
+    if dry_run:
+        return f"would start a checker for {title}"
+    rc, out, err = _work(project, "check", title, "--repo", plan["repo"], *(["--force"] if force else []))
+    return f"checker started for {title}" if rc == 0 else f"check of {title} not started: {err}"
+
+
+def plan_tick(project: Path, plan: dict, dry_run: bool = False) -> list:
+    d = PL.decide(plan, R.setting("plan_cap"))
+    rows = []
+    for s in d["start"]:
+        rows.append(plan_spawn(project, plan, s, dry_run=dry_run))
+    for t in d["check"]:
+        rows.append(plan_check(project, plan, t, dry_run=dry_run))
+    rows += ["needs you: " + a for a in d["asks"]]
+    return rows
+
+
+def plan_rescue(project: Path, plan: dict, entries, dry_run: bool = False, now: float | None = None) -> list:
+    """The rescue ladder, one rung per stalled milestone per run: 1 send it on, 2 a fresh session, 3 the owner.
+    Each rung tried is written on the plan (its gate issue), so a later restart carries on from there."""
+    rows = []
+    for s in PL.stalled(plan, live_names(entries), now):
+        title, rung = s["milestone"], s["rung"]
+        if rung is None:
+            rows.append(f"{title}: stalled ({s['kind']}), all three rungs were tried; it waits for you")
+            continue
+        if s["wait"] > 0:
+            rows.append(f"{title}: stalled ({s['kind']}), rung {rung} in {int(s['wait'] // 60) + 1} min")
+            continue
+        item = next((i for m in plan["milestones"] for i in m["items"] if i["number"] == s.get("item")), None)
+        ref = f"#{item['number']} {item['title']}" if item else title
+        if rung == 3:
+            what = f"told the owner: {s['kind']} on {ref}; tried {', '.join(f'rung {n}' for n in s['tried']) or 'nothing'}"
+            if not dry_run and item:
+                _work(project, "state", f"{plan['repo']}#{item['number']}", "blocked",
+                      f"Stalled ({s['kind']}) and the rescue steps {s['tried']} did not move it: this needs the owner.")
+        elif s["kind"] == "unchecked":
+            what = plan_check(project, plan, title, dry_run, force=rung == 2)
+        elif rung == 2 or s["kind"] == "ready-unstarted" or item is None:
+            what = plan_spawn(project, plan, item, rescue=s["kind"] == "dead-session", dry_run=dry_run) if item else \
+                f"nothing to start for {title}"
+        else:                                       # rung 1 on a dead session: resume it where it stopped
+            store = R.load()
+            key = next((k for k, rec in store.items() if isinstance(rec, dict)
+                        and str(rec.get("name") or "").lower() == str(item.get("claimed_by") or "").lower()), None)
+            out = revive_sessions(dry_run=dry_run, only=key, hidden=True) if key else {"summary": "no record of that session"}
+            what = f"tried to resume {item.get('claimed_by')}: {out.get('summary') or 'done'}"
+        if not dry_run:
+            _work(project, "plan", "rescue-log", title, "--repo", plan["repo"], "--step", str(rung), what)
+        rows.append(f"{title}: stalled ({s['kind']}), rung {rung}: {what}")
+    return rows
+
+
+def plan_revive_rows(dry_run: bool = False, at_logon: bool = False, plans_flag: bool = False) -> list:
+    """After a restart: the rescue ladder over the plans of the plan_projects folders (and, with --plans by hand,
+    the current folder). Without either, plans are left alone. Never fatal: a project with no plans or no
+    GitHub says so in one line."""
+    if not R.setting("plan_projects") and (at_logon or not plans_flag):
+        return []
+    entries, _err = B.fetch_agents()
+    rows = []
+    for project in plan_projects():
+        try:
+            for plan in plans_of(project):
+                if not all(m["state"] == "passed" for m in plan["milestones"]):
+                    rows += plan_rescue(project, plan, entries, dry_run)
+        except Refused as e:
+            rows.append(f"{project}: {e}")
+    return rows
+
+
+def plan_board_lines() -> list:
+    """The plans for `board`: one block per plan with every waiting item and its reason. Quiet when there are
+    none, or when GitHub cannot be reached (the board is for looking; it never fails on this)."""
+    lines = []
+    try:
+        for project in plan_projects():
+            for plan in plans_of(project):
+                if not all(m["state"] == "passed" for m in plan["milestones"]):
+                    lines += PL.board_lines(plan, R.setting("plan_cap"))
+    except Refused:
+        return []
+    return lines
+
+
+def cmd_plan(args) -> int:
+    """`plan`: show (the default), tick (start what is ready, check what is finished) or revive (the rescue
+    ladder for what stalled) over the plans in a project's work repository."""
+    projects = plan_projects(args.project)
+    entries, _err = B.fetch_agents()
+    out = []
+    for project in projects:
+        for plan in plans_of(project, args.slug):
+            if all(m["state"] == "passed" for m in plan["milestones"]) and args.action != "show":
+                continue
+            rows = (PL.board_lines(plan, R.setting("plan_cap")) if args.action == "show"
+                    else plan_tick(project, plan, args.dry_run) if args.action == "tick"
+                    else plan_rescue(project, plan, entries, args.dry_run))
+            out.append({"project": str(project), "plan": plan["plan"], "lines": rows})
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    for p in out:
+        print(p["plan"] if args.action != "show" else "", end="\n" if args.action != "show" else "")
+        for ln in p["lines"]:
+            print(("  " if args.action != "show" else "") + ln)
+    if not out:
+        print("no plans" + (f" named {args.slug}" if args.slug else "") + " in " + ", ".join(str(p) for p in projects))
+    return 0
+
+
+NO_WORK_WARNING =("no --work: this task is not tied to a work item, so once this session ends nothing on GitHub "
+                   "says it was asked for. If it outlasts this turn, file it (`gnomonkit work new \"TITLE\" --goal "
+                   "\"...\" --done-when \"...\"`) and start it with --work REF; for a genuinely one-off sub, pass "
+                   "--no-work \"reason\" instead.")
+
+
+def work_gap(plan: dict, args) -> None:
+    """A spawn or handoff without --work: a warning naming the gap (never a refusal), or, with --no-work, the
+    reason recorded in the plan."""
+    if getattr(args, "work", None) or plan.get("error"):
+        return
+    reason = re.sub(r"\s+", " ", getattr(args, "no_work", None) or "").strip()
+    if reason:
+        plan["work"] = f"none, one-off ({reason[:200]})"
+    else:
+        plan["work_warning"] = NO_WORK_WARNING
+
+
+# ---------------------------------------------------------------------------
 # roles
 # ---------------------------------------------------------------------------
 
@@ -972,6 +1342,13 @@ def resolve_id(entries, raw) -> str:
     return _sid(hits[0]) if hits else s
 
 
+def _unpin(key, rec) -> None:
+    """A primary dispatch pinned in agent view is unpinned once it stops or a handoff retires it."""
+    if rec and rec.get("pinned") and key and not str(key).startswith(R.PENDING):
+        if K.set_pin(key, on=False) is None:
+            R.update(key, pinned=False)
+
+
 def _mark_stopped(entries, session_id: str, by: str) -> None:
     """Note in roles.json that dispatch stopped a session it recorded. Bookkeeping never fails a stop."""
     try:
@@ -981,6 +1358,7 @@ def _mark_stopped(entries, session_id: str, by: str) -> None:
             key, rec = session_id, store[session_id]
         if rec is not None:
             R.update(key, stopped=R.now_iso(), stopped_by=by)
+            _unpin(key, rec)
     except Exception:  # noqa: BLE001
         pass
 
@@ -996,6 +1374,7 @@ def _mark_retired(entries, session_id: str) -> bool:
             key = session_id
         if key is not None:
             R.update(key, retired=R.now_iso(), retired_by="handoff")
+            _unpin(key, rec)
     except Exception:  # noqa: BLE001 - bookkeeping: the handoff itself has happened
         return False
     return True
@@ -1053,13 +1432,16 @@ def launch(project: Path, name: str | None, brief_text: str, kind: str, args, ro
         checked = role_checks(project, name, kind, args, role, fetched, grants, retiring)
     resume, replace, run_dir, freed = checked["resume"], checked["replace"], checked["run_dir"], checked["freed"]
     if role == R.SUB:
-        brief_text += merge_note() + SUB_FOOTER.format(name=name or "untitled", python=sys.executable,
+        brief_text += merge_note() + SUB_GUARD + SUB_FOOTER.format(name=name or "untitled", python=sys.executable,
                                                        script=Path(__file__).resolve())
     watch = None
     client = primary_client(getattr(args, "client", None)) if role == R.PRIMARY else None
+    # A primary left running ("terminal") is reachable only through Remote Control, so it always gets it, and it is
+    # pinned in agent view so the idle supervisor never parks it.
+    forced = client == "terminal"
     # Reachable while it runs (phone, claude.ai/code link, `claude attach`), unreachable parked: with Remote
     # Control, "any" leaves it running like "terminal" instead of parking it for a session list.
-    remote = bool(remote_control_name(name)) if client in ("any", "terminal") else False
+    remote = bool(remote_control_name(name, forced)) if client in ("any", "terminal") else False
     if client == "any" and remote:
         client = "terminal"
     if client:
@@ -1078,8 +1460,10 @@ def launch(project: Path, name: str | None, brief_text: str, kind: str, args, ro
         plan = open_in_vscode(project, name, brief_text, kind, args, grants=grants, resume=resume_id, role=role)
     else:
         plan = start(project, name, brief_text, kind, args, retiring=freed, fetched=fetched, grants=grants,
-                     resume=resume_id, run_dir=run_dir, role=role)
+                     resume=resume_id, run_dir=run_dir, role=role, force_remote=forced,
+                     title=R.phone_title(role, project, task, name))
     plan.update(role=role, parent=parent)
+    pin = forced and role == R.PRIMARY      # the opt-in agent-view mode only: "any" stays as it was
     if resume:
         plan["resumed"] = _sid(resume)
     if replace is not None:
@@ -1098,8 +1482,11 @@ def launch(project: Path, name: str | None, brief_text: str, kind: str, args, ro
             else:
                 plan["replaced"].append(_sid(e))
                 _mark_stopped(entries, _sid(e), "replace")
+    resumed_from = None
     if resume:
         sid, sess = _sid(resume), resume.get("sessionId")
+        if client != "vscode":
+            sid, sess, resumed_from = _resumed_id(resume, plan, name, entries)
     elif client == "vscode":   # the id the first turn ran under, which the tab opened
         sid, sess = plan.get("sessionId"), plan.get("sessionId")
     else:
@@ -1114,14 +1501,22 @@ def launch(project: Path, name: str | None, brief_text: str, kind: str, args, ro
             if old:            # new work: what it finished before (done, a pull request) no longer applies
                 rec = dict(old, role=role, task=task, parent=parent, done=None, pr=None, pr_dir=None, merged=None,
                            stopped=None, stopped_by=None, retired=None, retired_by=None, via=kind,
-                           sessionId=sess or old.get("sessionId"))
+                           sessionId=sess or (None if resumed_from else old.get("sessionId")))
             # typed_after: where this start's transcript begins, so a prompt typed before it isn't read as the
             # user opening it now (R.sync_opened).
             rec.update(bg=client != "vscode", client="vscode" if client == "vscode" else "background",
                        brief=plan.get("brief"), typed_after=R.transcript_size(resume) if resume else 0,
-                       opened=None, opened_how=None, remote=bool(plan.get("remote_control")))
+                       opened=None, opened_how=None, remote=bool(plan.get("remote_control")),
+                       title=plan.get("title"))
+            if pin and sid:
+                perr = K.set_pin(sid)
+                rec["pinned"] = plan["pinned"] = not perr
+                if perr:
+                    plan["note"] = f"not pinned in agent view ({perr}): pin it there so the idle supervisor keeps it"
             if resume:
                 rec["resumed"] = R.now_iso()
+            if resumed_from:
+                rec["resumed_from"] = resumed_from
             if old_key and old_key != key:
                 R.rekey(old_key, key)
             R.update(key, **rec)
@@ -1130,6 +1525,23 @@ def launch(project: Path, name: str | None, brief_text: str, kind: str, args, ro
     if watch and watch["allowed"] and sid:
         watch["started"] = spawn_watcher(sid, watch["minutes"], after_bytes)
     return plan
+
+
+def _resumed_id(resume: dict, plan: dict, name: str | None, entries) -> tuple:
+    """(id, sessionId, resumed_from) of a session `claude --bg --resume` just continued. Claude Code may run
+    it as a new background job, under a new id and session id (as revive found, _follow_new_id): then the
+    record follows the new id and `resumed_from` keeps the old one, so list, stop and message reach the
+    session that runs. The old id when the output names no other."""
+    old_sid, old_sess = _sid(resume), resume.get("sessionId")
+    try:
+        new_id, new_sess = R.started_id(plan.get("output") or "", name, entries, B.fetch_agents)
+    except Exception:  # noqa: BLE001 - the session runs; keep the id it had
+        return old_sid, old_sess, None
+    if not new_id or new_id in (old_sid, resume.get("id"), old_sess):
+        return old_sid, old_sess, None
+    if new_sess is None:
+        new_sess = (GR.session_entry(B.fetch_agents()[0] or [], new_id) or {}).get("sessionId")
+    return new_id, new_sess, old_sess or old_sid
 
 
 PARK_ALSO = ("spawn", "handoff")   # grants that also let dispatch park a session it started (park())
@@ -1234,8 +1646,57 @@ def stop_finished(entries=None, dry_run: bool = False, explicit: bool = False) -
                         fields["merged"] = R.now_iso()
                     if not _record(key, **fields):
                         row["warning"] = "stopped, but roles.json could not be updated"
+                    row["cleanup"] = after_settle(key, dict(rec, **fields), fresh if not ferr else entries,
+                                                  check_pr=check_pr)
         rows.append(row)
     return rows
+
+
+def _stop_for_cleanup(entries):
+    """The stop `close` and `sweep` use: park()'s grant check for the session's folder, then `claude stop`."""
+    def fn(sid, entry):
+        d = park((entry or {}).get("cwd") or GR.session_folder(entries, sid), entries, sid, log=True)
+        if not d.allowed:
+            return "the grants refused the stop (" + d.reason + ")"
+        return stop(sid)
+    return fn
+
+
+def _alive(e) -> bool:
+    """Whether cleanup must treat a listed session as running. A process (a pid or a status) is enough: the
+    daemon marks a background session whose turn ended `done` while its process still runs, idle, so the
+    FINISHED states that free a slot (is_active_background) say nothing about whether it may be closed."""
+    if not isinstance(e, dict):
+        return False
+    if e.get("kind") == "background" and (RV.has_process(e) or is_active_background(e)):
+        return True
+    return B._state(e) != "ended"
+
+
+def cleanup_ctx(entries, fetch: bool = True, by: str = "sweep", check_pr=None) -> "C.Ctx":
+    return C.Ctx(entries=entries, alive=_alive, stop=_stop_for_cleanup(entries), fetch=fetch, by=by,
+                 check_pr=check_pr)
+
+
+def after_settle(key: str, rec: dict, entries, check_pr=None) -> dict:
+    """A sub dispatch has just stopped because it settled: dispatch.cleanup decides what happens to what it
+    left. off (the default): nothing beyond the stop, the leftovers recorded for `sweep` and the nudge;
+    safe: its SAFE leftovers are removed and its unfinished work handed to the primary; ask: recorded, to be
+    listed for approval. Never raises: the stop has happened either way."""
+    try:
+        how = C.mode()
+        ctx = cleanup_ctx(entries, by="auto", check_pr=check_pr)
+        plan = C.plan_session(ctx, key, rec, stopped=True)
+        if how == "safe":
+            items = C.execute(ctx, [plan], [])
+        else:
+            items = plan["items"]
+        C.record_leftovers(items, scope="close", owner=key)
+        return {"mode": how, "counts": C.counts(items),
+                "done": [C.describe(i) + " => " + i["result"] for i in items if i.get("result")
+                         and i["result"] not in ("kept for you", "not selected")]}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"cleanup did not run ({e.__class__.__name__})"}
 
 
 def _record(key: str, **fields) -> bool:
@@ -1245,6 +1706,341 @@ def _record(key: str, **fields) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+# ---------------------------------------------------------------------------
+# after a restart (interjector/revive.py)
+# ---------------------------------------------------------------------------
+
+REVIVE_LOCK_S = 30 * 60
+ALERT_TIMEOUT_S = 60
+
+
+def _revive_lock() -> Path | None:
+    """The lock that keeps two runs (the logon task and the watch loop) from resuming the same session twice.
+    None when another run holds it; a lock older than REVIVE_LOCK_S is taken over."""
+    path = dispatch_dir() / "revive.lock"
+    GR._private_dir(str(path.parent))
+    for _ in range(2):
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return path
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime < REVIVE_LOCK_S:
+                    return None
+                path.unlink()
+            except OSError:
+                return None
+        except OSError:
+            return None
+    return None
+
+
+def alert_command() -> list[str] | None:
+    """The user's command for a resume that failed (GNOMONKIT_DISPATCH_ALERT_COMMAND as a JSON list, else the
+    profile's [dispatch] alert_command list): it gets the message on stdin. None when unset."""
+    raw = (os.environ.get("GNOMONKIT_DISPATCH_ALERT_COMMAND") or "").strip()
+    try:
+        v = json.loads(raw) if raw else N.profile_table("dispatch").get("alert_command")
+    except ValueError:
+        return None
+    return [str(x) for x in v] if isinstance(v, list) and v and all(isinstance(x, str) and x for x in v) else None
+
+
+def send_alert(text: str) -> str:
+    """Run the alert command with `text` on stdin, hidden. What happened, in a few words."""
+    cmd = alert_command()
+    if not cmd:
+        return "no alert command set ([dispatch] alert_command)"
+    try:
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=ALERT_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the alert command could not run ({e.__class__.__name__})"
+    return "alert sent" if r.returncode == 0 else f"the alert command exited {r.returncode}"
+
+
+def _follow_new_id(row: dict, plan: dict, entries) -> None:
+    """`claude --bg --resume` may run the conversation as a new background job, under a new id and session
+    id. Move the record to that id, so the next restart resumes the session that ran last, and the old,
+    dead one is never resumed again."""
+    try:
+        new_id, new_sess = R.started_id(plan.get("output") or "", row.get("name"), entries, B.fetch_agents)
+        if not new_id or new_id in (row["key"], row["id"], row["sessionId"]):
+            return
+        if new_sess is None:
+            new_sess = (GR.session_entry(B.fetch_agents()[0] or [], new_id) or {}).get("sessionId")
+        R.rekey(row["key"], new_id)
+        R.update(new_id, sessionId=new_sess, resumed_from=row["sessionId"] or row["key"])
+        row.update(now_id=new_id)
+    except Exception:  # noqa: BLE001 - the session runs; revived_after still keeps this restart from resuming it twice
+        row["warning"] = "resumed, but its new id was not recorded"
+
+
+def _revive_requester(entries, row) -> tuple:
+    """(folder, None) the grants read as the asker: the session that started this one, where the list still
+    shows its folder, else the session's own project. The same grant that allowed the start allows it."""
+    parent = GR.session_entry(entries, row.get("parent_id")) if row.get("parent_id") else None
+    folder = str((parent or {}).get("cwd") or row.get("project") or row.get("folder") or "")
+    return (folder if folder and os.path.isdir(folder) else os.getcwd()), None
+
+
+def revive_sessions(dry_run: bool = False, at_logon: bool = False, only=None, max_cap=None,
+                    hidden: bool = False, now: float | None = None) -> dict:
+    """Resume the dispatched background sessions a restart ended (RV.select). Each one is checked like a spawn
+    into its own folder (the folder-trust level, the grants, Claude Code's folder trust, the cap), then
+    resumed from that folder with a short brief. The run is recorded in revive.json and the audit log; a
+    resume that fails or is refused runs the alert command. {anchor, previous, rows, summary, ...}."""
+    now = time.time() if now is None else now
+    out = {"dry_run": dry_run, "at_logon": at_logon, "rows": []}
+    if not dry_run and not R.setting("revive"):
+        out["summary"] = "off ([dispatch] revive = false)"
+        return out
+    lock = None if dry_run else _revive_lock()
+    if not dry_run and lock is None:
+        out["summary"] = "another run is resuming sessions now; nothing done"
+        return out
+    try:
+        entries, error = B.fetch_agents()
+        if error:
+            out.update(error=f"cannot read sessions: {error}", summary=f"cannot read sessions: {error}")
+            if not dry_run:
+                out["alert"] = send_alert(f"Gnomonkit dispatch could not check for sessions to resume after the "
+                                          f"restart: {error}")
+            return out
+        state = RV.load_state()
+        boot = RV.boot_time()
+        anchor, previous = RV.anchors(state, now, at_logon, boot)
+        out.update(anchor=RV.iso(anchor), previous=RV.iso(previous), boot=RV.iso(boot))
+        survivors = RV.survivors(state, anchor)
+        rows = RV.select(R.load(), entries, anchor, previous, now, boot, only=only, entry_for=R.entry_for,
+                         survivors=survivors)
+        args = argparse.Namespace(max=max_cap, permission_mode=None, model=None, effort=None, dry_run=dry_run)
+        for row in rows:
+            if row["action"] != "resume":
+                continue
+            folder = row["folder"]
+            name = row.get("name")
+            try:
+                if not folder or not os.path.isdir(folder):
+                    raise Refused(f"its folder {folder or '(unknown)'} is not there")
+                check_level("spawn", folder, name, dry_run)
+                d = GR.authorize("spawn", folder, entries=entries, session=name, log=not dry_run,
+                                 requester=_revive_requester(entries, row), via="revive")
+                if not d.allowed:
+                    raise GrantRefused(GR.refusal_text(d))
+                transcript = R.transcript_size({"sessionId": row["sessionId"], "cwd": folder})
+                plan = start(Path(row.get("project") or folder), name, RV.brief(row["was"], anchor), "revive", args,
+                             resume=row["sessionId"], run_dir=folder, role=row.get("role"), hidden=hidden)
+            except GrantRefused as e:
+                row.update(action="refused", reason=str(e).replace("\n", " ")[:400])
+                continue
+            except Refused as e:
+                row.update(action="refused", reason=str(e))
+                continue
+            if plan.get("dry_run"):
+                row.update(action="would resume", command=plan.get("command"))
+                continue
+            if plan.get("error"):
+                row.update(action="error", reason=plan["error"], brief=plan.get("brief"))
+                continue
+            row.update(action="resumed", brief=plan.get("brief"), remote_control=plan.get("remote_control"))
+            _record(row["key"], revived=R.now_iso(), revived_after=RV.iso(anchor), resumed=R.now_iso(),
+                    brief=plan.get("brief"), typed_after=transcript)
+            _follow_new_id(row, plan, entries)
+        out["rows"] = rows
+        out["summary"] = RV.summary(rows)
+        if dry_run:
+            return out
+        for row in rows:
+            if row["action"] in ("resumed", "error", "refused"):
+                GR.audit_append({"event": "revive", "session": row["id"], "name": row.get("name"),
+                                 "result": row["action"], "was": row.get("was"), "reason": row.get("reason"),
+                                 "anchor": out["anchor"]})
+        bad = [r for r in rows if r["action"] in ("error", "refused")]
+        if bad:
+            out["alert"] = send_alert("Gnomonkit dispatch, after the restart: " + out["summary"])
+        acted = [{k: r.get(k) for k in ("id", "name", "action", "reason", "was")}
+                 for r in rows if r["action"] != "skip"]
+        if acted or state.get("anchor") != out["anchor"]:
+            # A later run for the same restart that did nothing keeps the first run's report for `list`.
+            state.update(ran=RV.iso(now), summary=out["summary"], rows=acted)
+        # Who runs now, for the next restart. With --only, the rest of the list was not looked at: keep theirs.
+        alive = RV.alive_ids(R.load(), entries)
+        if only:
+            alive = sorted(set(alive) | set(state.get("alive") or ()))
+        state.update(anchor=out["anchor"], previous_anchor=out["previous"], at_logon=at_logon, alive=alive,
+                     previous_alive=survivors)
+        RV.save_state(state)
+        return out
+    finally:
+        if lock is not None:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+
+
+def revive_note(now: float | None = None) -> str:
+    """One line for `list`: what the last run after a restart did, while it is recent and resumed or failed
+    something."""
+    st = RV.load_state()
+    ran = RV.epoch(st.get("ran"))
+    now = time.time() if now is None else now
+    if ran is None or now - ran > RV.REPORT_HOURS * 3600 or not st.get("rows"):
+        return ""
+    return f"after the restart ({time.strftime('%Y-%m-%d %H:%M', time.localtime(ran))}): {st.get('summary')}"
+
+
+def _run_quiet(cmd: list[str]) -> tuple:
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, f"{cmd[0]} could not run ({e.__class__.__name__})"
+    return r.returncode, (r.stderr or r.stdout or "").strip()[-400:]
+
+
+def install_unix(dry_run: bool, remove: bool, platform: str) -> int:
+    """Register (or remove) revive at login on Linux (a systemd user unit) or macOS (a launchd agent): both run
+    the same launcher the Windows task does, which finds the installed plugin's dispatch.py when it runs."""
+    mac = platform == "darwin"
+    launcher = RV.launcher_path()
+    target = RV.launchd_path() if mac else RV.systemd_path()
+    kind = "launchd agent" if mac else "systemd user unit"
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    if mac:
+        text = RV.launchd_plist(sys.executable, launcher).decode("utf-8")
+        steps = ([["launchctl", "bootout", f"gui/{uid}/{RV.PLIST_LABEL}"]] if remove
+                 else [["launchctl", "bootstrap", f"gui/{uid}", str(target)]])
+    else:
+        text = RV.systemd_unit(sys.executable, launcher)
+        steps = ([["systemctl", "--user", "disable", RV.UNIT_NAME], ["systemctl", "--user", "daemon-reload"]] if remove
+                 else [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", RV.UNIT_NAME]])
+    if dry_run:
+        print(f"dry run: would {'remove' if remove else 'write'} {target} (a {kind}) "
+              + ("" if remove else f"and {launcher}, then run:"))
+        if not remove:
+            print("\n".join("  " + ln for ln in text.splitlines()))
+        for s in steps:
+            print("  $ " + " ".join(s))
+        return 0
+    if not remove:
+        GR._private_dir(str(launcher.parent))
+        launcher.write_text(RV.launcher_text(str(Path(__file__).resolve())), encoding="utf-8")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    for s in steps:
+        rc, why = _run_quiet(s)
+        if rc != 0 and not remove:
+            print(f"{s[0]} exited {rc}: {why}", file=sys.stderr)
+            return 1
+    if remove:
+        for p in (target, launcher):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        print(f"removed the {kind} {target.name}")
+    else:
+        print(f"registered the {kind} {target}: at each login it resumes the background sessions dispatch "
+              f"started that a restart ended. It runs {launcher}; output goes to {launcher.with_name('revive.log')}."
+              + ("" if mac else " For it to run at boot rather than at login, run `loginctl enable-linger`."))
+    return 0
+
+
+def install_revive(dry_run: bool, remove: bool = False, platform: str | None = None) -> int:
+    """Register (or remove) what runs revive at login: a Scheduled Task on Windows, a systemd user unit on
+    Linux, a launchd agent on macOS."""
+    platform = platform or ("win32" if os.name == "nt" else sys.platform)
+    if platform != "win32":
+        return install_unix(dry_run, remove, platform)
+    launcher = RV.launcher_path()
+    script = RV.uninstall_script() if remove else RV.install_script(RV.pythonw(), launcher)
+    if dry_run:
+        if not remove:
+            print(f"dry run: would write {launcher} and register the Scheduled Task {RV.TASK_NAME!r} (at logon, "
+                  f"{RV.LOGON_DELAY_S} s later, hidden):")
+        else:
+            print(f"dry run: would remove the Scheduled Task {RV.TASK_NAME!r} and {launcher}:")
+        print("\n".join("  " + ln for ln in script.splitlines()))
+        return 0
+    if not remove:
+        GR._private_dir(str(launcher.parent))
+        launcher.write_text(RV.launcher_text(str(Path(__file__).resolve())), encoding="utf-8")
+    try:
+        r = subprocess.run(RV.encoded_ps(script), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"PowerShell could not run ({e.__class__.__name__}); nothing was registered", file=sys.stderr)
+        return 1
+    if r.returncode != 0:
+        print(f"PowerShell exited {r.returncode}: {(r.stderr or '').strip()[-400:]}", file=sys.stderr)
+        return 1
+    if remove:
+        try:
+            launcher.unlink()
+        except OSError:
+            pass
+        print(f"removed the Scheduled Task {RV.TASK_NAME!r}")
+    else:
+        print(f"registered the Scheduled Task {RV.TASK_NAME!r}: at each logon it resumes the background sessions "
+              f"dispatch started that a restart ended. It runs {launcher}; output goes to "
+              f"{launcher.with_name('revive.log')}.")
+    return 0
+
+
+def revive_status() -> dict:
+    """The last revive run, as `revive --status` reports it: {ran, summary, rows} (rows: the sessions it acted
+    on, with action resumed/error/refused and why). Empty when it never ran."""
+    st = RV.load_state()
+    return {"ran": st.get("ran"), "summary": st.get("summary") or "", "rows": list(st.get("rows") or [])}
+
+
+def cmd_revive(args) -> int:
+    host = host_of(args)
+    if host:
+        if args.install or args.uninstall:
+            raise Refused("install the logon job on that machine itself: run `dispatch.py revive --install` "
+                          "there (a Windows task, a systemd user unit or a launchd agent, by its OS)")
+        return forward(host, "revive", args)
+    if args.status:
+        out = revive_status()
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        else:
+            lines = revive_lines(out["rows"], out["summary"])
+            print(f"last run {out['ran']}" if out["ran"] else "revive has not run on this machine")
+            print("\n".join(lines) if lines else (out["summary"] or "nothing was resumed or failed"))
+        return 0
+    if args.install or args.uninstall:
+        return install_revive(args.dry_run, remove=args.uninstall)
+    out = revive_sessions(dry_run=args.dry_run, at_logon=args.at_logon, only=args.only, max_cap=args.max,
+                          hidden=args.at_logon)
+    plan_rows = [] if args.only else plan_revive_rows(args.dry_run, args.at_logon, args.plans)
+    if args.json:
+        print(json.dumps(dict(out, plans=plan_rows), ensure_ascii=False, indent=2))
+        return 1 if out.get("error") or any(r["action"] == "error" for r in out["rows"]) else 0
+    head = "dry run: " if args.dry_run else ""
+    print(f"{head}restart anchor {out.get('anchor') or 'unknown'} (previous {out.get('previous') or 'none on record'})"
+          if "anchor" in out else head + out.get("summary", ""))
+    for r in out["rows"]:
+        if r["action"] == "skip" and not args.all:
+            continue
+        what = (f" (it was {r['was']})" if r.get("was") else "") + (f", now {r['now_id']}" if r.get("now_id") else "")
+        print(f"  {r['action']}: {r.get('name') or '-'} {r['id']}{what}"
+              + (f": {r['reason']}" if r.get("reason") else ""))
+    if "anchor" in out:
+        print(("would: " if args.dry_run else "") + out["summary"])
+    for ln in plan_rows:
+        print("  plan " + ln)
+    if out.get("alert"):
+        print("alert: " + out["alert"])
+    return 1 if out.get("error") or any(r["action"] == "error" for r in out["rows"]) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -1291,9 +2087,13 @@ def tab_tradeoff() -> str:
 
 def running_routes(sid: str) -> str:
     """Where a primary left running with Remote Control is opened. Not its VS Code tab: taking over a running
-    background session there exits, and a message typed into that tab never reaches the session."""
-    return (f"it keeps running with Remote Control: open it from the phone, from its claude.ai/code link, or "
-            f"with `claude attach {sid}` in a terminal (not from a VS Code tab while it runs: the take-over fails)")
+    background session there exits, and a message typed into that tab never reaches the session. The
+    extension cannot attach to a background session (its link's `session` resumes one), so in VS Code the
+    route is `claude attach` in the integrated terminal; detaching there leaves it running for the phone."""
+    return (f"it keeps running with Remote Control: open it from the phone or its claude.ai/code link, and in VS "
+            f"Code with `claude attach {sid}` in the integrated terminal (Ctrl+`; any terminal works). Leave with "
+            "/exit or ← on an empty prompt: it keeps running and the phone keeps it; not from a VS Code tab or "
+            "the extension's session list while it runs: the take-over fails")
 
 
 def _primary_next(plan: dict, dry: bool) -> str:
@@ -1386,10 +2186,16 @@ def _report(plan: dict, as_json: bool) -> int:
             print(f"  work item: {plan['work']}")
         for ln in _role_lines(plan, False):
             print(ln)
+        if plan.get("title"):
+            print(f"  phone title: {plan['title']}")
         if plan.get("retired"):
             print(f"  retired: {plan['retired']}")
+        if plan.get("retired_title"):
+            print(f"  {plan['retired_title']}")
         if note:
             print("  " + note)
+    if plan.get("work_warning") and not as_json:
+        print("  warning: " + plan["work_warning"])
     return 1 if plan.get("error") else 0
 
 
@@ -1406,7 +2212,10 @@ def _read_text(args) -> str:
 
 
 def cmd_spawn(args) -> int:
-    project = resolve_project(args.project, setting("PROJECTS_ROOT", "GNOMONKIT_PROJECTS_ROOT", args.projects_root))
+    host = host_of(args)
+    if host:
+        return forward(host, "spawn", args, [args.project], stdin=_read_text(args))
+    project =resolve_project(args.project, setting("PROJECTS_ROOT", "GNOMONKIT_PROJECTS_ROOT", args.projects_root))
     text = _read_text(args).strip()
     if not text and not args.task and not args.work:
         raise Refused("give the new session something to do: --prompt, --prompt-file, stdin, or at least --task")
@@ -1426,12 +2235,17 @@ def cmd_spawn(args) -> int:
     title = (item or {}).get("title") or ""
     if item and not name:
         name = role_name(project, title, args.name, role, label)
+    in_plan = None
+    if item and not args.ignore_plan:
+        in_plan = plan_gate(project, item, rescue=args.plan_rescue)
     brief = f"# Task\n\n{text or args.task or 'Work on the work item below.'}\n"
     brief += work_brief(item, name) if item else ""
+    brief += plan_brief(in_plan, args.plan_rescue)
     plan = launch(project, name, brief, "task", args, role, parent, args.task or text[:120] or title, fetched,
                   grants, checked=checked)
     plan["trust_level"] = level
     work_after_start(plan, item, project, f"Session `{name or 'unnamed'}` started on this item (dispatch spawn).")
+    work_gap(plan, args)
     return _report(plan, args.json)
 
 
@@ -1466,7 +2280,13 @@ def _handoff_role(entries, args) -> tuple:
 
 
 def cmd_handoff(args) -> int:
-    project = resolve_project(args.project, setting("PROJECTS_ROOT", "GNOMONKIT_PROJECTS_ROOT", args.projects_root))
+    host = host_of(args)
+    if host:
+        body = _read_text(args)
+        if not body.strip():
+            raise Refused("a handoff needs its content: --file, --text, or stdin (state, decisions, next step)")
+        return forward(host, "handoff", args, [args.project], stdin=body)
+    project =resolve_project(args.project, setting("PROJECTS_ROOT", "GNOMONKIT_PROJECTS_ROOT", args.projects_root))
     body = _read_text(args).strip()
     if not body:
         raise Refused("a handoff needs its content: --file, --text, or stdin (state, decisions, next step)")
@@ -1492,11 +2312,28 @@ def cmd_handoff(args) -> int:
     item = work_item(args.work, project) if args.work else None    # after the checks: a refusal asks GitHub nothing
     brief = HANDOFF_HEAD.format(task=task, when=time.strftime("%Y-%m-%d %H:%M")) + body + "\n"
     brief += work_brief(item, name) if item else ""
+    old_title = rename_from = None
+    c = primary_client(getattr(args, "client", None)) if role == R.PRIMARY else None
+    titled = c == "terminal" or (c == "any" and bool(remote_control_name("x")))   # it gets a phone title
+    if old and titled:
+        # Claude Code cannot rename another session's Remote Control title, so a retired primary keeps its own
+        # until it disconnects: the successor's brief, and the output, say which title to ignore.
+        old_title = (R.record_for(R.load(), old)[1] or {}).get("title") or old.get("name")
+        rename_from = old_title if R.has_mark(old_title) else R.phone_title(R.PRIMARY, project, "", old.get("name"))
+        if old_title:
+            brief += RETIRED_TITLE_NOTE.format(old=old_title, old_new=R.old_title(rename_from),
+                                                      new=R.phone_title(role, project, task, name))
     plan = launch(project, name, brief, "handoff", args, role, parent, task, fetched, grants, retiring=args.retire,
                   checked=checked)
     plan["trust_level"] = level
     work_after_start(plan, item, project, f"Handed off to session `{name or 'unnamed'}`.\n\n{body[:MAX_WORK_NOTE]}")
+    work_gap(plan, args)
     if args.retire and not plan.get("error") and not plan.get("dry_run"):
+        if old_title and retire_tab:     # a tab keeps running, and keeps its title on the phone until closed
+            plan["retired_title"] = (f"the phone lists the retired primary as \"{old_title}\" until its tab closes or "
+                                     "disconnects; only the user can change that, in that session (the CLI and the "
+                                     f"model cannot): `/rename {R.old_title(rename_from)}` or `/remote-control` to "
+                                     f"disconnect. The primary is \"{R.phone_title(role, project, task, name)}\"")
         if retire_tab:
             ok = _mark_retired(fetched[0], args.retire)
             plan["retired"] = (f"{old.get('name') or args.retire} ({args.retire}), a tab, so nothing was stopped: "
@@ -1512,8 +2349,19 @@ def cmd_handoff(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    entries, error = B.fetch_agents()
+    host = host_of(args)
+    if host:
+        return forward(host, "stop", args, [args.id])
+    entries, error = B.fetch_all()
     args.id = resolve_id(entries, args.id)
+    other = BK.for_id(entries, args.id)
+    if other is not None:   # a session another backend owns: dispatch can only say where to stop it
+        msg = other.stop(args.id)
+        if msg:
+            print(f"not stopped: {msg}", file=sys.stderr)
+            return 1
+        print(f"stopped {args.id}")
+        return 0
     folder = GR.session_folder(entries, args.id)
     grant = check_grant("stop", folder, entries, args.id, args.dry_run, acts_on=args.id)
     plan = {"stop": args.id, "folder": folder, "dry_run": bool(args.dry_run), "grants": [grant]}
@@ -1538,23 +2386,86 @@ def cmd_stop(args) -> int:
     return 1 if plan.get("error") else 0
 
 
+def gather_hosts(args) -> list:
+    """Every host's sessions (and, for the text view, its last revive report); --host limits it to one."""
+    if str(getattr(args, "host", None) or "").lower() == H.LOCAL:
+        return []
+    host = host_of(args)
+    try:
+        return H.gather(host.name if host else None, with_revive=not args.json)
+    except LookupError as e:
+        raise Refused(str(e))
+
+
+def host_rows(block: dict, include_all: bool) -> list:
+    """`list` rows for one host's entries, shaped like the local ones. A host has no roles.json here, so the
+    role is only what the title says (a `sub:` title is a sub)."""
+    rows = []
+    for r in B.remote_rows(block, include_all):
+        rows.append({"state": r["state"], "kind": r["kind"] or "", "name": r["name"] or "",
+                     "id": r["id"] or str(r["sessionId"] or "")[:8],
+                     "folder": os.path.basename(os.path.normpath(r["cwd"])) if r["cwd"] else "",
+                     "waiting_for": r["waitingFor"] or "", "role": r["role"], "parent": r["parent"] or "",
+                     "project": "", "empty": False, "archived": False, "host": block["host"], "depth": 0})
+    return rows
+
+
+def host_notes(blocks: list) -> list:
+    """Lines under `list` for each host: one that can't be read, how to open its running primaries from the
+    Claude app, and what its last revive did (which sessions came back, which could not)."""
+    out = []
+    for b in blocks:
+        if b["error"]:
+            out.append(f"host {b['host']}: cannot read sessions: {b['error']}")
+            continue
+        host = next((h for h in H.load()[0] if h.name == b["host"]), None)
+        for e in b["entries"]:
+            if e.get("kind") == "background" and B.entry_state(e) != "ended" and R.role_of(e, None) != R.SUB:
+                out.append(f"open {e.get('name') or e.get('id')} ({b['host']}): {H.app_route(host, e)}")
+        out += revive_lines(b["revived"], b["revive_summary"], b["host"])
+        if b["revive_error"]:
+            out.append(f"host {b['host']}: {b['revive_error']}")
+    return out
+
+
+def revive_lines(rows: list, summary: str, host: str | None = None) -> list:
+    """What a revive run did, for `list`: the summary, then each session that could not be resumed with why."""
+    if not summary or not rows:
+        return []
+    where = f"{host} " if host else ""
+    out = [f"{where}after the restart: {summary}"]
+    for r in rows:
+        if r.get("action") in ("error", "refused"):
+            out.append(f"  not revived: {r.get('name') or r.get('id')}: {r.get('reason') or r['action']}")
+    return out
+
+
 def cmd_list(args) -> int:
     entries, error = B.fetch_agents()
-    if error:
-        print(f"cannot read sessions: {error}", file=sys.stderr)
-        return 1
+    if error:       # dispatch's own records stand in, with their state unknown; nothing is stopped on them
+        print(f"cannot read sessions ({error}): showing dispatch's own records, state unknown", file=sys.stderr)
+        entries = K.registry_entries(R.load())
+    # Sessions of any extra backend (BK) are shown, never acted on: the stop and cleanup paths below read
+    # only Claude Code's sessions.
+    extra, extra_error = BK.extra_entries()
+    if extra_error:
+        print(f"extra session backends: {extra_error}", file=sys.stderr)
     # Finished subs are stopped before the list prints. Not for --json: a reader of that gets no side effects.
-    stops = [] if args.json else stop_finished(entries)
+    stops = [] if (args.json or error) else stop_finished(entries)
     if any(s.get("action") == "stopped" for s in stops):
         entries = B.fetch_agents()[0] or entries
-    store, idents = (R.load() if args.json else R.sync_opened(entries)), {}
-    rows, empty, moved, running_primaries = [], 0, [], []
+    store, idents = (R.load() if (args.json or error) else R.sync_opened(entries)), {}
+    entries = entries + extra
+    rows, empty, moved, running_primaries, unmarked = [], 0, [], [], []
     for e in entries:
-        st = "ended" if (e.get("kind") == "background" and not is_active_background(e)) else B._state(e)
+        if e.get("unknown"):
+            st = "unknown"
+        else:
+            st = "ended" if (e.get("kind") == "background" and not is_active_background(e)) else B._state(e)
         if st == "ended" and not args.all:
             continue
         _, rec = R.record_for(store, e)
-        blank = R.is_empty(e, st)
+        blank = False if st == "unknown" else R.is_empty(e, st)
         if blank and not args.all:
             empty += 1
             continue
@@ -1566,6 +2477,8 @@ def cmd_list(args) -> int:
         if (rec or {}).get("role") == R.PRIMARY and rec.get("remote") and e.get("kind") == "background" \
                 and st != "ended" and not rec.get("retired") and not R.is_opened(rec):
             running_primaries.append((e.get("name") or e.get("id") or "?", e.get("id") or "<id>"))
+        if K.unmarked(e, rec) and st != "ended":
+            unmarked.append(K.unmarked_warning(e, rec))
         rows.append({"state": st, "kind": e.get("kind") or "", "name": e.get("name") or "",
                      "id": e.get("id") or str(e.get("sessionId") or "")[:8],
                      "folder": os.path.basename(os.path.normpath(cwd)),
@@ -1575,22 +2488,38 @@ def cmd_list(args) -> int:
                      "project": R.project_label(cwd, rec, idents), "empty": blank,
                      "archived": R.is_archived(rec, st)})
     rows = R.arrange(rows, key=lambda r: (B.RANK.get(r["state"], 9), r["name"]))
+    blocks = [] if getattr(args, "local", False) else gather_hosts(args)
+    for r in rows:
+        r["host"] = H.LOCAL
+    for b in blocks:
+        rows += host_rows(b, args.all)
+    queue = OQ.fetch([str(e.get("cwd") or "") for e in entries] + [os.getcwd()])["owner"]
+    OQ.attach(rows, queue)
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
+        for b in blocks:
+            if b["error"]:
+                print(f"host {b['host']}: cannot read sessions: {b['error']}", file=sys.stderr)
         return 0
     for s in stops:
         if s.get("action") in ("stopped", "error", "refused"):
             print(f"{s['action']} finished sub {s.get('name') or s.get('id')}: {s.get('error') or s['reason']}")
+            _print_settle(s.get("cleanup"))
     blanks = (f"{empty} empty tab{'s' if empty != 1 else ''}: close them in your IDE (`list --all` shows them)"
               if empty else "")
+    note = revive_note()
     if not rows:
         print("no open sessions")
+        if note:
+            print(note)
+        for ln in host_notes(blocks):
+            print(ln)
         if blanks:
             print(blanks)
         return 0
     for r in rows:
-        r["name"] = "  " * r["depth"] + r["name"] + (" (empty)" if r["empty"] else "")
-    cols = ("state", "kind", "id", "name", "role", "parent", "folder", "waiting_for")
+        r["name"] = "  " * r.get("depth", 0) + r["name"] + (" (empty)" if r["empty"] else "")
+    cols = (("host",) if blocks else ()) + ("state", "kind", "id", "name", "role", "parent", "folder", "waiting_for")
     width = {c: min(40, max(len(c), *(len(str(r[c])) for r in rows))) for c in cols}
     print("  ".join(c.upper().ljust(width[c]) for c in cols).rstrip())
     for r in rows:
@@ -1602,9 +2531,66 @@ def cmd_list(args) -> int:
         print(f"note: primary {who} runs in {cwd}, not {home}: open it from that folder's session list")
     for who, sid in running_primaries:
         print(f"open {who}: {running_routes(sid)}")
+    for w in unmarked:
+        print("warning: " + w)
+    for line in OQ.text_lines(queue):
+        print(line)
+    if note:
+        print(note)
+    for ln in host_notes(blocks):
+        print(ln)
     if blanks:
         print(blanks)
     return 0
+
+
+def cmd_needs_owner(args) -> int:
+    """`needs-owner [file|list|done REF]`: the owner queue (see ownerq), filed under this session's name."""
+    own = None
+    if not args.words or args.words[0] == "file":
+        try:
+            _key, rec, _e = _own_record(B.fetch_agents()[0], None)
+            own = (rec or {}).get("name")
+        except (OSError, ValueError, AttributeError):
+            own = None
+    return OQ.needs_owner(args.words, args, own_name=own, folder=os.getcwd())
+
+
+def cmd_board_page(args) -> int:
+    """`board --html/--watch`: every open session and the owner queue on one page (or --json); --watch keeps it current."""
+    if args.watch is not None and args.watch <= 0:
+        raise Refused("--watch needs a number of seconds above 0")
+    try:
+        return B.run(out=Path(args.html) if args.html else None, watch=args.watch, as_json=args.json,
+                     include_all=args.all)
+    except KeyboardInterrupt:
+        return 0
+
+
+def board_runner(kind: str, argv: list) -> tuple:
+    """How the board server acts: each action is one of dispatch's own commands (or the Interjector's `say`) in
+    a child process, so the grants, naming and caps apply exactly as at the terminal. (exit code, output)."""
+    if kind == "say":
+        cmd, cwd = [sys.executable, "-m", "interjector", *argv], str(Path(__file__).resolve().parents[2])
+    else:
+        cmd, cwd = [sys.executable, str(Path(__file__).resolve()), *argv], None
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=BOARD_ACTION_TIMEOUT_S, cwd=cwd,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {BOARD_ACTION_TIMEOUT_S} s"
+    except OSError as e:
+        return 127, f"could not start ({e.__class__.__name__})"
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def cmd_board_serve(args) -> int:
+    """`board --serve [--port N]`: the board page and /board.json on 127.0.0.1, with action buttons."""
+    port = args.port if args.port is not None else BS.DEFAULT_PORT
+    if not 0 <= port <= 65535:
+        raise Refused("--port needs a number from 0 to 65535")
+    return BS.serve(port, board_runner)
 
 
 def _own_record(entries, session: str | None) -> tuple:
@@ -1673,7 +2659,244 @@ def cmd_stop_finished(args) -> int:
         print("no subs that dispatch started are still running: nothing to stop")
     for r in rows if not args.json else ():
         print(f"{r['action']}: {r.get('id') or '-'} {r.get('name') or ''} ({r.get('error') or r['reason']})")
+        _print_settle(r.get("cleanup"))
     return 1 if any(r["action"] == "error" for r in rows) else 0
+
+
+def _print_settle(c) -> None:
+    if not c:
+        return
+    if c.get("error"):
+        print("  cleanup: " + c["error"])
+        return
+    for line in c.get("done") or ():
+        print("  cleanup: " + line)
+    n = c.get("counts") or {}
+    left = (n.get(C.SAFE, 0) if c.get("mode") != "safe" else 0) + n.get(C.REVIEW, 0)
+    if left:
+        print(f"  cleanup ({c.get('mode')}): {left} leftover(s) kept; `dispatch.py sweep` lists them")
+
+
+def _find_record(entries, raw: str) -> tuple:
+    """(key, record) for `close`: a roles.json key, a session id, an id prefix of 8 or more, or a title (the
+    newest record with it)."""
+    store = R.load()
+    s = str(raw or "").strip()
+    if s in store:
+        return s, store[s]
+    e = GR.session_entry(entries, s)
+    if e is not None:
+        key, rec = R.record_for(store, e)
+        if rec is not None:
+            return key, rec
+    hits = [(k, r) for k, r in store.items() if s and (s == str(r.get("sessionId") or "") or s == r.get("name")
+                                                       or (len(s) >= 8 and str(r.get("sessionId") or "").startswith(s)))]
+    hits.sort(key=lambda kr: str(kr[1].get("started") or ""))
+    return hits[-1] if hits else (None, None)
+
+
+def _script() -> str:
+    return str(Path(__file__).resolve())
+
+
+def cmd_close(args) -> int:
+    """`close <name or id>`: stop one sub and clean up after it (C.plan_session, C.execute)."""
+    entries, error = B.fetch_agents()
+    if error:
+        raise Refused(f"cannot read sessions, so nothing was closed: {error}")
+    key, rec = _find_record(entries, args.id)
+    if rec is None:
+        raise Refused(f"no session dispatch started is called or numbered '{args.id}' (`list --all` shows them); "
+                      "a session dispatch did not start is never closed")
+    if rec.get("role") == R.PRIMARY:
+        raise Refused(f"{rec.get('name') or key} is a primary: a primary is never closed or cleaned up. Hand off "
+                      "from it instead (`handoff --retire`).")
+    ctx = cleanup_ctx(entries, fetch=not args.no_fetch, by="close")
+    plan = C.plan_session(ctx, key, rec, explicit=True)
+    items = plan["items"] if args.dry_run else C.execute(ctx, [plan], [])
+    if not args.dry_run:
+        C.record_leftovers(items, scope="close", owner=key)
+    if args.json:
+        print(json.dumps({"session": key, "name": plan["name"], "dry_run": bool(args.dry_run), "why": plan.get("why"),
+                          "items": items}, ensure_ascii=False, indent=2, default=str))
+        return 0
+    head = f"{'dry run: ' if args.dry_run else ''}close {plan['name']} ({key})"
+    print(head + (f": kept as it is, {plan['why']}" if plan.get("why") and not plan["stop"] else ""))
+    print(C.report(items, _script(), applied=not args.dry_run))
+    if args.dry_run:
+        print("Dry run: nothing changed. Run it without --dry-run to act on SAFE and hand off the rest.")
+    return 1 if any(str(i.get("result", "")).startswith("error") for i in items) else 0
+
+
+def sweep_plan(entries, fetch: bool = True, by: str = "sweep") -> tuple:
+    """(ctx, plans, orphans): the close rules for every session roles.json records, then what nobody claims."""
+    ctx = cleanup_ctx(entries, fetch=fetch, by=by)
+    recs = [(k, r) for k, r in sorted(ctx.store.items()) if isinstance(r, dict) and r.get("role") in R.ROLES]
+    ctx.prefetch_prs((r.get("pr"), r.get("pr_dir") or str((R.entry_for(ctx.entries, k, r) or {}).get("cwd") or "")
+                      or r.get("project")) for k, r in recs)
+    plans = [C.plan_session(ctx, k, r) for k, r in recs]
+    claimed = {GR.norm(i["path"]) for p in plans for i in p["items"] if i.get("path")}
+    return ctx, plans, C.plan_orphans(ctx, claimed)
+
+
+def refresh_leftovers() -> dict:
+    """A dry sweep without fetching, for the watch loop: keeps dispatch/leftovers.json (the nudge's count)
+    current. Changes nothing else."""
+    entries, error = B.fetch_agents()
+    if error:
+        return {}
+    _ctx, plans, orphans = sweep_plan(entries, fetch=False, by="watch")
+    items = [i for p in plans for i in p["items"]] + orphans
+    C.record_leftovers(items, scope="sweep")
+    return C.counts(items)
+
+
+def cmd_sweep(args) -> int:
+    """`sweep [--apply] [--only ID]`: the close rules over every session roles.json knows, the worktrees
+    under the worktrees root, and expired scratch folders. A dry run unless --apply."""
+    entries, error = B.fetch_agents()
+    if error:
+        raise Refused(f"cannot read sessions, so nothing was swept: {error}")
+    ctx, plans, orphans = sweep_plan(entries, fetch=not args.no_fetch)
+    if args.apply:
+        items = C.execute(ctx, plans, orphans, only=args.only)
+    else:
+        items = [i for p in plans for i in p["items"]] + orphans
+    C.record_leftovers(items, scope="sweep")
+    # Old finished sessions leave the session list too, but only when the owner set an age (off by default).
+    # After the sweep, so what it just cleaned no longer counts as unfinished work.
+    arch = None
+    if R.setting("archive_after_days") and not args.only:
+        arch = run_archive(R.setting("archive_after_days"), bool(args.apply), fetch=not args.no_fetch)
+    if args.json:
+        out = {"apply": bool(args.apply), "mode": C.mode(), "counts": C.counts(items), "items": items}
+        if arch is not None:
+            out["archive"] = arch
+        print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+        return 0
+    print(C.report(items, _script(), applied=bool(args.apply)))
+    n = C.counts(items)
+    print(f"\n{n[C.SAFE]} safe, {n[C.HANDOFF]} to hand off, {n[C.HANDED]} handed off already, {n[C.REVIEW]} to review "
+          f"(dispatch.cleanup = {C.mode()}).")
+    if arch is not None:
+        print(f"Archive (older than {R.setting('archive_after_days'):g} days): "
+              f"{AR.summary(arch, bool(args.apply))}")
+    if not args.apply:
+        print("Dry run: nothing changed. `sweep --apply` acts on SAFE and hands off the unfinished; `--only ID` "
+              "acts on one. Folders go to the holding area: core's `local_cleanup.py list` and `restore <batch>`.")
+    failed = arch and any(str(r.get("result", "")).startswith("error") for r in arch)
+    return 1 if failed or any(str(i.get("result", "")).startswith("error") for i in items) else 0
+
+
+# ---------------------------------------------------------------------------
+# archive (interjector/archive.py): old finished sessions leave the session list
+# ---------------------------------------------------------------------------
+
+def remove(session_id: str) -> str | None:
+    """`claude rm <id>`: the session leaves the list (and its worktree, when Claude Code finds that safe)."""
+    base = B._claude_cmd()
+    if not base:
+        return GR.CLAUDE_MISSING
+    try:
+        r = subprocess.run([*base, "rm", session_id], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=B.CLAUDE_TIMEOUT_S,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"claude rm failed ({e.__class__.__name__})"
+    return None if r.returncode == 0 else f"claude rm exited {r.returncode}"
+
+
+def keep_transcript(sid: str, cwd) -> tuple:
+    """(ok, where): a copy of the session's transcript under dispatch/archive/, made before `claude rm`, so the
+    conversation outlives the session. ok is False only when a transcript exists and could not be copied."""
+    src = R.transcript_path(sid, cwd)
+    if src is None:
+        return True, None
+    dest = dispatch_dir() / "archive" / src.name
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists() or dest.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dest)
+    except OSError:
+        return False, None
+    return True, str(dest)
+
+
+def run_archive(days: float, apply: bool, fetch: bool = True, only=None, finished: bool = False) -> list:
+    """Rows from archive.plan(); with `apply`, each `archive` row is acted on: the grants check (as a park),
+    a transcript copy, `claude rm`, a note in roles.json and the audit log. One failure never stops the rest."""
+    entries, error = B.fetch_agents()
+    if error:
+        raise Refused(f"cannot read sessions, so nothing was archived: {error}")
+    ctx = cleanup_ctx(entries, fetch=fetch, by="archive")
+    rows = AR.plan(ctx, days, finished=finished)
+    if only:
+        rows = [r for r in rows if r["action"] != "archive" or r["key"] in only or r["id"] in only
+                or r["name"] in only]
+    if not apply:
+        return rows
+    for r in rows:
+        if r["action"] != "archive":
+            continue
+        e = R.entry_for(ctx.entries, r["key"], ctx.store.get(r["key"]))
+        sid = _sid(e) if e else r["key"]
+        d = park((e or {}).get("cwd") or (ctx.store.get(r["key"]) or {}).get("project"), entries, sid, log=True)
+        if not d.allowed:
+            r.update(action="keep", reason=f"the grants refused it ({d.reason})", result="refused")
+            continue
+        ok, kept = keep_transcript(str(e.get("sessionId") or sid), e.get("cwd"))
+        if not ok:
+            r.update(action="keep", reason="its transcript could not be copied first", result="error: no copy")
+            continue
+        err = remove(sid)
+        r["result"] = f"error: {err}" if err else "archived"
+        if kept:
+            r["transcript"] = kept
+        GR.audit_append({"event": "archive", "action": "rm", "session": sid, "name": r["name"],
+                         "reason": r["reason"], "result": r["result"], "transcript": kept})
+        if not err:
+            _record(r["key"], archived=R.now_iso())
+    return rows
+
+
+def cmd_archive(args) -> int:
+    """`archive [--older-than DAYS] [--apply]`: take finished dispatch-started sessions older than an age out of
+    the session list. A dry run unless --apply."""
+    days = 0.0 if args.finished else AR.days_setting(args.older_than)
+    rows = run_archive(days, bool(args.apply), fetch=not args.no_fetch, only=args.only, finished=args.finished)
+    if args.json:
+        print(json.dumps({"apply": bool(args.apply), "older_than_days": days, "rows": rows}, ensure_ascii=False,
+                         indent=2, default=str))
+    else:
+        if not rows:
+            print("dispatch started no sessions it knows of: nothing to archive")
+        for r in rows if args.all or args.apply else [x for x in rows if x["action"] == "archive"]:
+            tag = r.get("result") or ("would archive" if r["action"] == "archive" else "keep")
+            print(f"{tag}: {r['id'] or '-'} {r['name']} ({r['reason']})")
+        print(f"\n{'Finished, any age' if args.finished else f'Older than {days:g} days'}: "
+              f"{AR.summary(rows, bool(args.apply))}")
+        if not args.apply:
+            print("Dry run: `archive --apply` removes them from the list with `claude rm` after copying each "
+                  "transcript to dispatch/archive/. `--all` also lists the kept ones with why.")
+    return 1 if any(str(r.get("result", "")).startswith("error") for r in rows) else 0
+
+
+def cmd_label(args) -> int:
+    """`label <worktree> [--session ID]`: say which session a worktree was made for."""
+    sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not sid:
+        raise Refused("no session to label it with: pass --session ID (run inside a session, its own id is used)")
+    name = None
+    rec = next((r for k, r in R.load().items() if sid in (k, str(r.get("sessionId") or ""))), None)
+    if rec:
+        name = rec.get("name")
+    if not LB.write(args.path, sid, name or args.name, by="label", force=args.force):
+        have = LB.read(args.path)
+        raise Refused(f"{args.path} already carries a label ({have.get('name') or have.get('session')}); pass "
+                      "--force to replace it" if have else f"{args.path} is not a linked git worktree")
+    GR.audit_append({"event": "label", "path": args.path, "session": sid, "name": name or args.name})
+    print(f"labelled {args.path} for {name or args.name or sid}")
+    return 0
 
 
 def cmd_stop_when_idle(args) -> int:
@@ -1730,6 +2953,8 @@ def cmd_naming(args) -> int:
     out = {"primary": s.primary, "sub": s.sub, "prefix": s.prefix, "source": s.source,
            "sample_primary": s.render(N.PRIMARY, "fix-login", repo),
            "sample_sub": s.render(N.SUB, "fix-login", repo, parent="release"),
+           "phone_primary": R.phone_title(R.PRIMARY, os.getcwd()),
+           "phone_sub": R.phone_title(R.SUB, os.getcwd(), "fix-login"),
            "profile": N.personal_profile_path(), "problems": s.problems}
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -1737,12 +2962,163 @@ def cmd_naming(args) -> int:
         print(f"primary: {s.primary}\nsub:     {s.sub}" + (f"\nprefix:  {s.prefix}" if s.prefix else ""))
         print(f"from:    {s.source}")
         print(f"names:   {out['sample_primary']}  /  {out['sample_sub']}")
+        print(f"phone:   {out['phone_primary']}  /  {out['phone_sub']}   (the Remote Control title, role first)")
         if s.problems:
             print("problems (set them right in the [naming] table of " + out["profile"]
                   + " or the GNOMONKIT_NAMING_* variables):")
             for p in s.problems:
                 print("  " + p)
     return 1 if s.problems else 0
+
+
+def cmd_board(args) -> int:
+    """One screen: each project's primary, what needs the owner, subs working, ready for review, handoffs
+    waiting. Reads only; with `claude agents` unreadable, dispatch's own records stand in."""
+    if getattr(args, "serve", False):
+        return cmd_board_serve(args)
+    # --json is always the documented shape (board.collect(), the one /board.json serves), whatever else is set.
+    if args.json or getattr(args, "html", None) is not None or getattr(args, "watch", None) is not None:
+        return cmd_board_page(args)
+    entries, error = B.fetch_agents()
+    store = R.load()
+    if error:
+        entries = K.registry_entries(store)
+    ledger = C._read_json(C.ledger_path(), {})
+    board = K.summary(entries, store, ledger if isinstance(ledger, dict) else {}, error=error, pins=K.pinned())
+    queue = OQ.fetch([str(e.get("cwd") or "") for e in entries] + [os.getcwd()])["owner"]
+    plans = plan_board_lines() if (args.plans or R.setting("plan_projects")) and not args.no_plans else []
+    print(K.render(board))
+    for line in OQ.text_lines(queue):
+        print(line)
+    if plans:
+        print("\n" + "\n".join(plans))
+    return 0
+
+
+def cmd_pin(args) -> int:
+    """Pin (or unpin) a background session in agent view, so its idle supervisor keeps (or may park) it."""
+    entries, _error = B.fetch_agents()
+    sid = resolve_id(entries, args.id)
+    e = GR.session_entry(entries, sid)
+    if e is not None and e.get("kind") != "background":
+        raise Refused(f"{sid} is not a background session; agent view pins only those (adopt it first)")
+    on = args.cmd == "pin"
+    err = K.set_pin(sid, on=on)
+    if err:
+        print(f"not {'pinned' if on else 'unpinned'}: {err}", file=sys.stderr)
+        return 1
+    key, rec = R.record_for(R.load(), e or {"id": sid})
+    if rec is not None:
+        R.update(key, pinned=on)
+    print(f"{'pinned' if on else 'unpinned'} {(e or {}).get('name') or sid} in agent view")
+    return 0
+
+
+def cmd_attach(args) -> int:
+    """`claude attach <id>` for a session named as `list` or `board` shows it, in this terminal."""
+    entries, _error = B.fetch_agents()
+    sid = resolve_id(entries, args.id)
+    e = GR.session_entry(entries, sid)
+    if e is None or e.get("kind") != "background":
+        raise Refused(f"{args.id} is not a background session `claude agents` lists; a tab is opened in its window")
+    base = B._claude_cmd()
+    if not base:
+        raise Refused(GR.CLAUDE_MISSING)
+    print(f"attaching to {e.get('name') or sid}: leave with /exit and it keeps running", file=sys.stderr)
+    return subprocess.call([*base, "attach", str(e.get("id") or sid)])
+
+
+ADOPT_BRIEF = """# Moved to the background
+
+`dispatch adopt` moved this session out of the window it was open in and into the background, under its
+own id, so it shows in agent view (`claude agents`) and, with Remote Control, on the phone. Nothing about
+your task changed. Reply with one line saying where you had got to, then wait for the user.
+"""
+
+RETIRED_TITLE_NOTE = """
+## Your title on the phone
+
+You are this project's primary; the Claude mobile app lists you as "{new}". The primary you take over
+from was listed as "{old}" and keeps that title until it disconnects or closes: Claude Code has no command
+or tool that renames or disconnects another session, so only the user can (`/rename` or `/remote-control`
+in that session). The newest version number is the current primary. If the user mentions "{old}", that
+is the retired one: tell them to ignore it, or to close it or run `/rename {old_new}` there.
+"""
+
+
+def cmd_adopt(args) -> int:
+    """Move a session that is open in a window (a VS Code tab, a terminal) into the background under its own
+    id: `claude --bg --resume <session id>` from its folder, with Remote Control, recorded and, as a primary,
+    pinned in agent view."""
+    entries, error = B.fetch_agents()
+    if error:
+        raise Refused(f"cannot read sessions ({error}); nothing was adopted")
+    raw = resolve_id(entries, args.id)
+    e = GR.session_entry(entries, raw)
+    if e is None:
+        raise Refused(f"`claude agents` lists no session {args.id}; give its id or session id as `list` shows it")
+    if e.get("kind") == "background" and is_active_background(e):
+        raise Refused(f"{raw} already runs in the background: it is in agent view (`claude agents`)")
+    if e.get("status") in ("busy", "waiting") or e.get("state") in ("working", "blocked"):
+        raise Refused(f"{raw} is mid-turn or waiting on you; let its turn end, then adopt it")
+    sess, cwd = e.get("sessionId"), e.get("cwd")
+    if not sess or not cwd:
+        raise Refused(f"`claude agents` gives no session id or folder for {raw}")
+    project = Path(GR.repo_root(cwd) or cwd)
+    grant = check_grant("spawn", project, entries, None, args.dry_run)
+    store = R.load()
+    old_key, old = R.record_for(store, e)
+    role = args.role or (old or {}).get("role") or R.PRIMARY
+    if role == R.PRIMARY:
+        others = R.open_primaries(entries, store, project, exclude=(old_key, raw, sess))
+        if others:
+            raise Refused(f"{others[0].get('name') or _sid(others[0])} is already the primary of {project}; adopt "
+                          "this one with --role sub, or retire that one first")
+    name = e.get("name") or (old or {}).get("name")
+    task = (old or {}).get("task") or R.task_part(name) or "adopted"
+    plan = start(project, name, ADOPT_BRIEF, "adopt", args, fetched=(entries, None), grants=[grant], resume=sess,
+                 run_dir=cwd, role=role, force_remote=True, settings=(None, None),
+                 title=R.phone_title(role, project, task, name))
+    plan.update(role=role, adopted=raw)
+    if not plan.get("error") and not plan.get("dry_run"):
+        sid, new_sess, resumed_from = _resumed_id(e, plan, name, entries)
+        plan["id"] = sid
+        try:
+            rec = dict(old or {}, **R.new_record(role, project, task, name,
+                                                 (old or {}).get("parent"), "adopt", new_sess or sess))
+            rec.update(bg=True, client="background", brief=plan.get("brief"), remote=bool(plan.get("remote_control")),
+                       title=plan.get("title"),
+                       opened=None, opened_how=None, retired=None, adopted=R.now_iso(),
+                       typed_after=R.transcript_size(e), resumed_from=resumed_from)
+            if role == R.PRIMARY:
+                perr = K.set_pin(sid)
+                rec["pinned"] = plan["pinned"] = not perr
+                if perr:
+                    plan["note"] = f"not pinned in agent view ({perr}): pin it there so the idle supervisor keeps it"
+            if old_key and old_key != sid:
+                R.rekey(old_key, sid)
+            R.update(sid, **rec)
+        except Exception as ex:  # noqa: BLE001 - it runs in the background; say what wasn't recorded
+            plan["warning"] = f"its role was not recorded ({ex.__class__.__name__})"
+    if args.json:
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+    elif plan.get("dry_run"):
+        print(f"dry run: would adopt {name or raw} into the background from {cwd}")
+        print(f"  grant (spawn): {grant['summary']}")
+        print("  command: " + " ".join(json.dumps(c) if " " in c else c for c in plan["command"]))
+    elif plan.get("error"):
+        print(f"not adopted: {plan['error']}", file=sys.stderr)
+    else:
+        sid = plan.get("id") or "<id>"
+        print(f"adopted {name or raw}: it runs in the background as {sid}"
+              + (", pinned in agent view" if plan.get("pinned") else "")
+              + (f"; the phone lists it as \"{plan['title']}\"" if plan.get("title") else ""))
+        print(f"  close the window it was open in (a message typed there no longer reaches it); open it from agent "
+              f"view, the phone, or `claude attach {sid}`")
+        for k in ("note", "warning"):
+            if plan.get(k):
+                print(f"  {k}: {plan[k]}")
+    return 1 if plan.get("error") else 0
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1753,6 +3129,10 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--max", type=int, help="background-session cap for this call (default: the max_sessions option)")
         p.add_argument("--json", action="store_true")
 
+    def on_host(p, what):
+        p.add_argument("--host", metavar="NAME", help=f"{what} on this machine from the hosts list "
+                       "([[dispatch.hosts]] in the profile, or GNOMONKIT_DISPATCH_HOSTS), over ssh")
+
     def spawnish(p):
         p.add_argument("project", help="folder path, or a folder name under the projects root")
         p.add_argument("--task", help="a few words naming the task; becomes the session title")
@@ -1762,9 +3142,16 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--model", help="model for this session (alias or id; default: the <role>_model setting)")
         p.add_argument("--effort", help="effort for this session: %s (default: the <role>_effort setting)"
                        % ", ".join(R.EFFORTS))
+        on_host(p, "start the session")
         p.add_argument("--dry-run", action="store_true", help="show what would start; start nothing")
-        p.add_argument("--work", metavar="REF", help="a work item (issue number, owner/name#N or URL): its body "
-                       "goes into the brief and the item gets a comment naming the new session")
+        wk = p.add_mutually_exclusive_group()
+        wk.add_argument("--work", metavar="REF", help="a work item (issue number, owner/name#N or URL): its body "
+                        "goes into the brief and the item gets a comment naming the new session")
+        wk.add_argument("--no-work", metavar="REASON", help="say why this session has no work item (a genuinely "
+                        "one-off task); without --work or this, dispatch warns")
+        p.add_argument("--ignore-plan", metavar="WHY", help="start a --work item although its plan says it waits "
+                       "(open blockers, overlapping touches, an earlier milestone); say why")
+        p.add_argument("--plan-rescue", action="store_true", help=argparse.SUPPRESS)
         p.add_argument("--role", choices=R.ROLES,
                        help="sub (the default for spawn) or primary (one per project; the default for a handoff "
                             "that retires a primary)")
@@ -1788,10 +3175,61 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("id", metavar="ID", help="the session's id, as `list` shows it")
     st.add_argument("--dry-run", action="store_true", help="show the grant decision; stop nothing")
     st.add_argument("--json", action="store_true")
-    ls = sub.add_parser("list", help="open sessions, the ones waiting on you first")
+    on_host(st, "stop the session")
+    ls = sub.add_parser("list", help="open sessions on every machine, the ones waiting on you first")
+    ls.add_argument("--host", metavar="NAME", help="list this machine from the hosts list (and this one) only")
+    ls.add_argument("--local", action="store_true", help="this machine only; ask no host")
     ls.add_argument("--all", action="store_true",
                     help="include finished background sessions, archived subs and empty sessions")
     common(ls)
+    for verb in ("board", "status"):
+        bd = sub.add_parser(verb, help="one screen: each project's primary, what needs you, subs working, ready "
+                            "for review, handoffs waiting" + (" (same as board)" if verb == "status" else ""))
+        bd.add_argument("--json", action="store_true")
+        bd.add_argument("--html", nargs="?", const="", metavar="PATH",
+                        help="write the page (default: board.html in the Interjector's folder) for a browser or phone")
+        bd.add_argument("--watch", type=float, metavar="N",
+                        help="with a page: rewrite it every N seconds; it reloads itself")
+        bd.add_argument("--all", action="store_true", help="with a page: also empty sessions and finished subs")
+        bd.add_argument("--serve", action="store_true",
+                        help="serve the page and /board.json on 127.0.0.1 only, with buttons that act; needs the "
+                             "token (dispatch.board_token, generated on first run and printed in the link)")
+        bd.add_argument("--port", type=int, metavar="N", help=f"with --serve: the port (default {BS.DEFAULT_PORT})")
+        bd.add_argument("--plans", action="store_true", help="add the plans of the current folder's work repository "
+                        "(always on for the folders in the plan_projects setting); each is read from GitHub")
+        bd.add_argument("--no-plans", action="store_true", help="leave the plans out")
+    pl = sub.add_parser("plan", help="plans: what is ready, what waits and why; tick starts ready items and "
+                        "checks finished milestones; revive runs the rescue ladder on what stalled")
+    pl.add_argument("action", nargs="?", choices=("show", "tick", "revive"), default="show")
+    pl.add_argument("slug", nargs="?", help="one plan (default: every plan in the project's work repository)")
+    pl.add_argument("--project", help="folder(s) whose work repository holds the plans (default: the plan_projects "
+                    "setting, else the current folder)")
+    pl.add_argument("--dry-run", action="store_true", help="say what would be started or tried; do nothing")
+    pl.add_argument("--json", action="store_true")
+    for verb in ("pin", "unpin"):
+        pn = sub.add_parser(verb, help=f"{verb} a background session in agent view (a pinned one is never parked "
+                            "when idle)")
+        pn.add_argument("id", metavar="ID", help="its id, as `list` shows it")
+    at = sub.add_parser("attach", help="open a background session in this terminal (claude attach)")
+    at.add_argument("id", metavar="ID", help="its id, as `list` shows it")
+    ad = sub.add_parser("adopt", help="move a session open in a window into the background under its own id "
+                        "(Remote Control on; a primary is pinned in agent view)")
+    ad.add_argument("id", metavar="SESSION_ID", help="its session id, or the id `list` shows")
+    ad.add_argument("--role", choices=R.ROLES, help="its role (default: the recorded one, else primary)")
+    ad.add_argument("--permission-mode", choices=PERMISSION_MODES)
+    ad.add_argument("--dry-run", action="store_true", help="show what would run; change nothing")
+    common(ad)
+    no = sub.add_parser("needs-owner", help="file, list or clear a step only the owner can take (the owner queue)")
+    no.add_argument("words", nargs="*", metavar="[list | done REF]",
+                    help="nothing files a step (needs --title); list shows the queue; done REF clears one")
+    no.add_argument("--repo", metavar="OWNER/NAME", help="the private repository (default: the project's own)")
+    no.add_argument("--title", help="the step, one line; the same title adds to the same item")
+    no.add_argument("--body", help="what the owner needs to know")
+    no.add_argument("--body-file", metavar="F", help="what the owner needs to know, from a file")
+    no.add_argument("--command", help="the exact command to run, or the link to open")
+    no.add_argument("--name", "--as", dest="name", help="the asking session's name (default: this session's)")
+    no.add_argument("--note", help="with done: what was done")
+    no.add_argument("--json", action="store_true")
     dn = sub.add_parser("done", help="a sub marks itself finished (it is stopped once idle)")
     dn.add_argument("--pr", help="the pull request it opened, as a number or URL")
     dn.add_argument("--session", help="the session to mark (default: the one running this command)")
@@ -1801,8 +3239,49 @@ def parser() -> argparse.ArgumentParser:
     sf = sub.add_parser("stop-finished", help="stop the subs dispatch started that have finished")
     sf.add_argument("--dry-run", action="store_true", help="show what would stop; stop nothing")
     sf.add_argument("--json", action="store_true")
+    cl = sub.add_parser("close", help="stop a sub and clean up what it left: SAFE removed, unfinished handed on")
+    cl.add_argument("id", metavar="NAME_OR_ID", help="the sub's title or id, as `list` shows it")
+    cl.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
+    cl.add_argument("--no-fetch", action="store_true", help="don't fetch the target branch before comparing")
+    cl.add_argument("--json", action="store_true")
+    sw = sub.add_parser("sweep", help="the close rules over every session dispatch knows, its worktrees and "
+                        "expired scratch folders (a dry run unless --apply)")
+    sw.add_argument("--apply", action="store_true", help="act on SAFE and hand off the unfinished")
+    sw.add_argument("--only", action="append", metavar="ID", help="act on this item only (repeatable)")
+    sw.add_argument("--no-fetch", action="store_true", help="don't fetch the target branch before comparing")
+    sw.add_argument("--json", action="store_true")
+    ar = sub.add_parser("archive", help="take finished sessions older than an age out of the session list "
+                        "(`claude rm`, transcript copied first; a dry run unless --apply)")
+    ar.add_argument("--older-than", type=float, metavar="DAYS",
+                    help="the age (default: dispatch.archive_after_days, else 14)")
+    ar.add_argument("--finished", action="store_true",
+                    help="any age: a sub that reported done or whose pull request merged (--older-than is ignored)")
+    ar.add_argument("--apply", action="store_true", help="archive them")
+    ar.add_argument("--only", action="append", metavar="ID", help="archive this session only (repeatable)")
+    ar.add_argument("--all", action="store_true", help="also list the sessions kept, with why")
+    ar.add_argument("--no-fetch", action="store_true", help="don't fetch the target branch before comparing")
+    ar.add_argument("--json", action="store_true")
+    lb = sub.add_parser("label", help="label a worktree with the session it was made for")
+    lb.add_argument("path", help="the worktree folder")
+    lb.add_argument("--session", help="the session id (default: this session's)")
+    lb.add_argument("--name", help="the session's title, when dispatch has no record of it")
+    lb.add_argument("--force", action="store_true", help="replace an existing label")
     nm = sub.add_parser("naming", help="the session naming scheme in effect, with a sample of each name")
     nm.add_argument("--json", action="store_true")
+    rv = sub.add_parser("revive", help="resume the background sessions dispatch started that a restart ended")
+    rv.add_argument("--dry-run", action="store_true", help="show what would be resumed; resume nothing")
+    rv.add_argument("--all", action="store_true", help="also list the sessions left alone, with why")
+    rv.add_argument("--only", action="append", metavar="ID", help="consider only this session (repeatable)")
+    rv.add_argument("--at-logon", action="store_true", help="run by the logon task: this logon is the restart")
+    rv.add_argument("--plans", action="store_true", help="also run the rescue ladder on the current folder's plans "
+                    "(always for the folders in the plan_projects setting)")
+    rv.add_argument("--install", action="store_true", help="register what runs revive at login: a Windows "
+                    "Scheduled Task, a systemd user unit or a launchd agent")
+    rv.add_argument("--uninstall", action="store_true", help="remove it")
+    rv.add_argument("--status", action="store_true", help="say what the last run did, and which sessions could "
+                    "not be resumed; resume nothing")
+    on_host(rv, "run revive")
+    common(rv)
     wi = sub.add_parser("_stop-when-idle", help=argparse.SUPPRESS)
     wi.add_argument("id")
     wi.add_argument("--timeout-minutes", type=float)
@@ -1819,7 +3298,11 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
         return {"spawn": cmd_spawn, "handoff": cmd_handoff, "stop": cmd_stop, "list": cmd_list,
+                "needs-owner": cmd_needs_owner,
                 "done": cmd_done, "pr": cmd_done, "stop-finished": cmd_stop_finished, "naming": cmd_naming,
+                "close": cmd_close, "sweep": cmd_sweep, "archive": cmd_archive, "label": cmd_label,
+                "revive": cmd_revive, "board": cmd_board, "status": cmd_board, "adopt": cmd_adopt,
+                "pin": cmd_pin, "unpin": cmd_pin, "attach": cmd_attach, "plan": cmd_plan,
                 "_stop-when-idle": cmd_stop_when_idle}[args.cmd](args)
     except GrantRefused as e:
         print(str(e), file=sys.stderr)

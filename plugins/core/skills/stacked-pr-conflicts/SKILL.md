@@ -1,4 +1,5 @@
 ---
+name: stacked-pr-conflicts
 description: Activates when handing over two or more PRs, opening a PR onto a branch with open PRs, or when a merge the owner was told was ready conflicts.
 ---
 

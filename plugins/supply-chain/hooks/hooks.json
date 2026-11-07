@@ -5,7 +5,10 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/skill_router.py\"" }
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/skill_router.py\""
+          }
         ]
       }
     ],
@@ -13,7 +16,10 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/skill_router.py\"" }
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/skill_router.py\""
+          }
         ]
       }
     ]

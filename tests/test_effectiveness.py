@@ -777,8 +777,8 @@ def test_readiness_in_table(ready_home, tmp_path, capsys, monkeypatch):
 # usage
 # ---------------------------------------------------------------------------
 
-def u_turn(mid, model, inp, cw, cr, out, ts=TS, h1=0, speed="standard"):
-    return {"type": "assistant", "timestamp": ts, "cwd": "/work/usage-app", "sessionId": "u1",
+def u_turn(mid, model, inp, cw, cr, out, ts=TS, h1=0, speed="standard", cwd="/work/usage-app"):
+    return {"type": "assistant", "timestamp": ts, "cwd": cwd, "sessionId": "u1",
             "message": {"id": mid, "model": model, "role": "assistant", "content": [text("x")],
                         "usage": {"input_tokens": inp, "cache_creation_input_tokens": cw,
                                   "cache_read_input_tokens": cr, "output_tokens": out, "speed": speed,
@@ -816,7 +816,8 @@ def usage_projects(tmp_path):
         u_turn("ux1", "claude-sonnet-5-5", 1_000_000, 0, 0, 0),
         u_turn("um1", "claude-opus-5-5", 1000, 2000, 10000, 500, h1=1000),      # a duplicate across files
     ])
-    write(root / "other-proj" / "o1.jsonl", [prompt("hi"), u_turn("om1", "claude-haiku-4-5", 0, 0, 0, 1_000_000)])
+    o1 = u_turn("om1", "claude-haiku-4-5", 0, 0, 0, 1_000_000, cwd="/work/other-app")
+    write(root / "other-proj" / "o1.jsonl", [prompt("hi"), o1])
     return root
 
 
@@ -830,12 +831,47 @@ def test_usage_by_day_project_session(usage_projects, tmp_path):
     assert u["daily_timezone"] == "UTC"                  # the rows are UTC calendar days, and the output says so
     assert u["daily"][0]["est_cost_usd"] == 0.0 and u["daily"][0]["unpriced_turns"] == 1
     p = {r["project"]: r for r in u["projects"]}
-    assert p["usage-proj"]["label"] == "usage-app" and p["usage-proj"]["sessions"] == 1
-    assert p["usage-proj"]["est_cost_usd"] == pytest.approx(2.029) and u["projects"][0]["project"] == "other-proj"
+    assert p["/work/usage-app"]["label"] == "usage-app" and p["/work/usage-app"]["sessions"] == 1
+    assert p["/work/usage-app"]["est_cost_usd"] == pytest.approx(2.029)
+    assert u["projects"][0]["project"] == "/work/other-app"
     s = {r["session"]: r for r in u["sessions"]}
     assert s["u1"]["title"] == "Demo usage session" and s["u1"]["turns"] == 3
     assert s["u1"]["input"] == 1_001_100 and s["u1"]["first_ts"] < s["u1"]["last_ts"]
     assert u["models"]["claude-mystery-1"]["est_cost_usd"] is None
+
+
+def test_usage_folds_worktrees_and_folder_spellings(tmp_path):
+    """A worktree session, a second transcript folder for the same checkout and a by-name worktree are one row."""
+    root = tmp_path / "projects"
+    base = "C:" + "\\" + "work" + "\\" + "demo-repo"
+    cwds = {"a": base,                                        # the main checkout
+            "b": "c:/work/demo-repo/",                         # same folder, other slash direction and drive case
+            "c": base + ".worktrees" + "\\" + "fix-one",       # a sibling worktree folder, gone from disk
+            "d": base + "\\.claude\\worktrees\\feature-two"}   # a worktree inside the repo, gone from disk
+    for i, (k, cwd) in enumerate(cwds.items()):
+        write(root / ("folder-" + k) / (k + "1.jsonl"),
+              [prompt("go"), u_turn("w" + k, "claude-haiku-4-5", 0, 0, 0, 1000 * (i + 1), cwd=cwd)])
+    E._MAIN_CHECKOUT.clear()
+    u = E.collect(30, gk=tmp_path / "gk", cache_path=None, now=NOW, projects=root)["usage"]
+    rows = [(p["project"], p["label"], p["sessions"]) for p in u["projects"]]
+    assert rows == [("C:/work/demo-repo", "demo-repo", 4)]
+    assert {s["label"] for s in u["sessions"]} == {"demo-repo"}
+
+
+def test_main_checkout_from_git_worktree(tmp_path):
+    import subprocess
+    repo = tmp_path / "plain-repo"
+    repo.mkdir()
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t" + "@" + "example.invalid"]
+    subprocess.run(g + ["init", "-q", str(repo)], check=True)
+    subprocess.run(g + ["-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    wt = tmp_path / "elsewhere" / "odd-name"                 # no naming convention to fall back on
+    subprocess.run(g + ["-C", str(repo), "worktree", "add", "-q", str(wt)], check=True)
+    E._MAIN_CHECKOUT.clear()
+    main = E._norm_path(str(repo))
+    assert E._main_checkout(str(wt)).lower() == main.lower()
+    assert E._main_checkout(str(repo)) == main               # a main checkout is itself
+    assert E._main_checkout(str(tmp_path)) == E._norm_path(str(tmp_path))   # not a repo: itself
 
 
 def test_usage_cli(usage_projects, tmp_path, capsys, monkeypatch):
@@ -861,12 +897,13 @@ def sub_ts(day):
 def sub_projects(tmp_path):
     root = tmp_path / "projects"
     # claude-haiku-4-5 output is $5 per million tokens, so each turn's cost is a round number
+    a, b = {"cwd": "/work/proj-a"}, {"cwd": "/work/proj-b"}
     write(root / "proj-a" / "a1.jsonl", [prompt("a"),
-                                         u_turn("sa1", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("02-10")),
-                                         u_turn("sa2", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("03-05"))])
+                                         u_turn("sa1", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("02-10"), **a),
+                                         u_turn("sa2", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("03-05"), **a)])
     write(root / "proj-b" / "b1.jsonl", [prompt("b"),
-                                         u_turn("sb1", "claude-haiku-4-5", 0, 0, 0, 3_000_000, ts=sub_ts("02-12")),
-                                         u_turn("sb2", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("03-06"))])
+                                         u_turn("sb1", "claude-haiku-4-5", 0, 0, 0, 3_000_000, ts=sub_ts("02-12"), **b),
+                                         u_turn("sb2", "claude-haiku-4-5", 0, 0, 0, 1_000_000, ts=sub_ts("03-06"), **b)])
     return root
 
 
@@ -913,10 +950,10 @@ def test_subscription_allocation_across_a_plan_change(sub_projects, tmp_path):
     assert days["2026-03-05"]["subscription_usd_share"] == pytest.approx(3.0)
     p = {r["project"]: r for r in u["projects"]}
     # Feb: A 5 of 20, B 15 of 20 of $310; Mar: each 5 of 10 of $30
-    assert p["proj-a"]["subscription_usd_share"] == pytest.approx(5 / 20 * 310 + 15)
-    assert p["proj-b"]["subscription_usd_share"] == pytest.approx(15 / 20 * 310 + 15)
+    assert p["/work/proj-a"]["subscription_usd_share"] == pytest.approx(5 / 20 * 310 + 15)
+    assert p["/work/proj-b"]["subscription_usd_share"] == pytest.approx(15 / 20 * 310 + 15)
     s = {r["session"]: r for r in u["sessions"]}
-    assert s["b1"]["subscription_usd_share"] == p["proj-b"]["subscription_usd_share"]
+    assert s["b1"]["subscription_usd_share"] == p["/work/proj-b"]["subscription_usd_share"]
     t = u["total"]
     assert t["subscription_usd"] == pytest.approx(360) and t["subscription_usd_allocated"] == pytest.approx(340)
     assert t["value_multiple"] == pytest.approx(30 / 360, abs=0.005)
@@ -947,7 +984,7 @@ def test_invalid_or_late_schedule(sub_projects, tmp_path):
     mo = {m["month"]: m for m in late["months"]}
     assert mo["2026-02"]["plan"] is None and mo["2026-02"]["subscription_usd_window"] is None
     p = {r["project"]: r for r in late["projects"]}
-    assert p["proj-a"]["subscription_usd_share"] == pytest.approx(15), "only March's plan dollars are shared"
+    assert p["/work/proj-a"]["subscription_usd_share"] == pytest.approx(15), "only March's plan dollars are shared"
     t = late["total"]
     assert t["api_equiv_usd_planned"] == 10 and t["subscription_usd"] == pytest.approx(30)
     assert t["value_multiple"] == pytest.approx(0.33, abs=0.005), "months with no plan stay out of the multiple"

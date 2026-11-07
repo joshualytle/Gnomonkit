@@ -38,7 +38,10 @@ If you've been invited as a collaborator, the development rules apply:
 - **Run the checks locally:** `python -m pytest -q` and `python scripts/leakcheck.py --all`. The same
   gates, plus gitleaks, run on every pull request. See [docs/LEAK-GATES.md](docs/LEAK-GATES.md).
 
-A skill is `plugins/<plugin>/skills/<name>/SKILL.md` with a `description:` naming the situations it
-applies to. Lead with the rule and give checks an agent can actually run. To fire on a file type or a
+A skill is `plugins/<plugin>/skills/<name>/SKILL.md` whose frontmatter has `name: <name>` (the folder
+name) and a `description:` naming the situations it applies to. Lead with the rule and give checks an agent can actually run. To fire on a file type or a
 command, add a pattern to the plugin's `hooks/triggers.yaml` with fixtures that must fire and fixtures
 that must stay quiet.
+
+Every plugin folder ships a `LICENSE` identical to the root `LICENSE` and a `SECURITY.md` identical to
+core's (`plugins/core/SECURITY.md`); tests enforce both, as they do the skill `name:` line.

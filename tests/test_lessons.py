@@ -314,3 +314,45 @@ def test_candidates_group_corrections_across_sessions(tmp_path, capsys):
 def test_candidates_without_an_index(capsys):
     rc, _, err = cli(capsys, "lessons", "candidates")
     assert rc == 2 and "no history index yet" in err
+
+
+# ---- dating, and names a lesson uses that the repository no longer has ---------------------------
+def _item(text, scope="repo:demo-app", **kw):
+    base = {"id": 1, "text": text, "kind": "lesson", "scope": scope, "n": 2, "sources": [], "pinned": False,
+            "retired": False, "by": "user", "created": "2026-03-02T10:00:00Z", "updated": "2026-03-02T10:00:00Z"}
+    return base | kw
+
+
+def test_dated_is_the_day_last_written():
+    assert L.dated(_item("x")) == "2026-03-02"
+    assert L.dated(_item("x", updated="2026-05-09T01:02:03Z")) == "2026-05-09"
+    assert L.dated(_item("x", created="", updated="")) == ""
+
+
+def test_missing_names_files_and_flags():
+    it = _item("Publish with scripts/publish.sh --upload, then run build.py --dry-run.")
+    files = {"build.py", "publish.py"}
+    assert L.missing_names(it, files, lambda t: t == "--dry-run") == ["publish.sh", "--upload"]
+    assert L.missing_names(it, files, None) == ["publish.sh"]
+    assert L.missing_names(it, None, None) == []
+
+
+def test_hook_block_dates_and_flags_stale_names(tmp_path):
+    import subprocess
+    sys.path.insert(0, os.path.join(CORE, "hooks"))
+    import lessons_inject as LI
+    repo = tmp_path / "demo-app"
+    repo.mkdir()
+    (repo / "publish.py").write_text("# publish\n", encoding="utf-8")
+    for args in (("init", "-q"), ("add", "-A")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    stale = _item("Publish with publish.sh --upload.", id=7)
+    fresh = _item("Publish with publish.py.", id=8)
+    other = _item("Publish with publish.sh --upload.", id=9, scope="repo:other-app")
+    out = LI.block(L, "H:", [stale, fresh, other], "demo-app", str(repo))
+    lines = {ln.split()[0].strip("["): ln for ln in out.splitlines() if ln.startswith("  [")}
+    assert "[L7 · 2 sessions · this repo · 2026-03-02]" in lines["L7"] and "CHECK" in lines["L7"]
+    assert "publish.sh" in lines["L7"] and "--upload" in lines["L7"]
+    assert "CHECK" not in lines["L8"]
+    assert "2026-03-02" in lines["L9"] and "CHECK" not in lines["L9"]
+    assert "CHECK" not in LI.block(L, "H:", [stale], "demo-app", str(tmp_path))   # not a repository: no claim

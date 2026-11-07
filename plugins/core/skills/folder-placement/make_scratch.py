@@ -8,8 +8,10 @@
 The root is the core plugin's scratch_root option (CLAUDE_PLUGIN_OPTION_SCRATCH_ROOT), else
 GNOMONKIT_SCRATCH_ROOT, else the personal profile's paths.scratch_root, else ~/.gnomonkit/scratch.
 Never a drive root, never the projects folder.
-The folder gets .gnomonkit-made.json {by, purpose, created, expires}; once it expires,
+The folder gets .gnomonkit-made.json {by, purpose, created, expires, session}; once it expires,
 local_inventory.py calls it safe to remove. --mark stamps a folder that already exists.
+`session` is the session the folder was made for (--session, default this session's own id from
+CLAUDE_CODE_SESSION_ID), so the interjector's session cleanup can remove it with that session.
 """
 from __future__ import annotations
 
@@ -42,10 +44,13 @@ def scratch_root() -> str:
                             "scratch"))
 
 
-def stamp(folder: str, purpose: str, days: float, by: str) -> None:
+def stamp(folder: str, purpose: str, days: float, by: str, session: str | None = None) -> None:
     now = time.time()
+    data = {"by": by, "purpose": purpose, "created": now, "expires": now + days * 86400}
+    if session:
+        data["session"] = session
     with open(os.path.join(folder, MARKER), "w", encoding="utf-8") as f:
-        json.dump({"by": by, "purpose": purpose, "created": now, "expires": now + days * 86400}, f, indent=1)
+        json.dump(data, f, indent=1)
 
 
 def main(argv=None) -> int:
@@ -54,19 +59,21 @@ def main(argv=None) -> int:
     ap.add_argument("--days", type=float, default=14, help="when cleanup may treat it as expired (default 14)")
     ap.add_argument("--by", default=os.path.basename(os.getcwd()) or "agent", help="who it is for (default: this folder's name)")
     ap.add_argument("--mark", metavar="FOLDER", help="stamp an existing folder instead of making one")
+    ap.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or None,
+                    help="the session it is made for (default: this session's id)")
     a = ap.parse_args(argv)
     if a.mark:
         if not os.path.isdir(a.mark):
             print("not a folder: %s" % a.mark, file=sys.stderr)
             return 2
-        stamp(a.mark, a.purpose, a.days, a.by)
+        stamp(a.mark, a.purpose, a.days, a.by, a.session)
         print(os.path.abspath(a.mark))
         return 0
     slug = re.sub(r"[^a-z0-9]+", "-", a.purpose.lower()).strip("-")[:40] or "scratch"
     folder = os.path.join(scratch_root(), "%s-%s-%s" % (re.sub(r"[^A-Za-z0-9]+", "-", a.by)[:30], slug,
                                                        time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(folder)
-    stamp(folder, a.purpose, a.days, a.by)
+    stamp(folder, a.purpose, a.days, a.by, a.session)
     print(folder)
     return 0
 

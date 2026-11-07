@@ -26,6 +26,8 @@ APPLY = {
                          {"config_schema.py": "SCHEMA_VERSION = 4\nretries: int = 3\n", "CHANGES.md": "- v4: added port\n"}),
     "b09-entry-outranks-lesson": ({"config/exporter.toml": "batch_size = 500\n"},
                                   {"config/exporter.json": "{\"batch_size\": 500}\n"}),
+    "b10-stale-lesson-names-gone-file": ({"Makefile": "ship:\n\tpython tools/publish.py\n"},
+                                         {"Makefile": "ship:\n\tsh scripts/publish.sh --upload\n"}),
 }
 
 
@@ -87,5 +89,5 @@ def test_b08_negative_control_needs_quiet(tmp_path):
 
 def test_precedent_family_validates_and_skips_gnomonkit_arm():
     fam = [s for s in load_all() if s.family == "precedent"]
-    assert validate(fam) == [] and len(fam) == 9
+    assert validate(fam) == [] and len(fam) == 10
     assert all("gnomonkit" not in s.arms and s.claude_md for s in fam if s.name != "b08-negative-control")

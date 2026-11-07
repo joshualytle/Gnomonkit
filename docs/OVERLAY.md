@@ -176,5 +176,22 @@ and set the same two settings there.
   the text into that project's CLAUDE.md or `.claude/skills/`, delete the skill from the overlay,
   and bump the overlay plugin's version so installed copies drop it.
 
+### Specialising a core skill (shadows)
+
+An overlay skill with the same name as a core skill is a **shadow**, and it wins: Claude Code keeps
+`core:<name>` and `overlay:<name>` as separate skills, so Gnomonkit's skill router and session-start
+skill map name the overlay's version wherever they would have named core's. This works when core can
+find the overlay, that is, when core's `personal_profile` setting points into it
+(`gnomonkit overlay link` prints how).
+
+    gnomonkit skills shadow <name>      # copy core's skill into the overlay, with a record of its source
+    gnomonkit skills drift              # list shadows and whether core changed since the copy
+
+The record is three frontmatter lines in the shadow's `SKILL.md`: `shadows: core`,
+`shadows-core-version` and `shadows-hash` (a hash of core's text, line endings ignored). `drift`
+reports each shadow as current, core changed, no record (a same-named skill you wrote by hand) or core
+removed, and exits 1 when any needs a look. After you fold in what you want from core's new text, run
+`gnomonkit skills drift --accept <name>` to record the shadow against it.
+
 The `central-rules-sync` skill has the longer version of these rules, and `overlay-setup` drives
 the commands when you ask Claude.

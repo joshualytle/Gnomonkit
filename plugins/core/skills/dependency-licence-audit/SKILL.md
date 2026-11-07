@@ -1,4 +1,5 @@
 ---
+name: dependency-licence-audit
 description: Activates when adding or updating any dependency, model, font, asset, vendored source or base image, and when writing or loosening a licence guard.
 ---
 

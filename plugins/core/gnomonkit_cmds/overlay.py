@@ -336,7 +336,8 @@ def _lists_overlay(market: dict) -> bool:
 
 def profile_template() -> str:
     """A personal profile with every setting commented out, from the one schema, so it never drifts."""
-    examples = {"text": "example", "int": 0, "number": 0, "repo": "example-org/my-overlay", "bool": False}
+    examples = {"text": "example", "int": 0, "number": 0, "repo": "example-org/my-overlay", "tracker": "example-org/my-overlay", "bool": False,
+                "path": "~/code"}
     out = [("# " + line).rstrip() for line in PROFILE_HEADER.splitlines()]
     for table, names in C.personal_layout():
         settings = [C.SCHEMA_BY_KEY["%s.%s" % (table, n)] for n in names]

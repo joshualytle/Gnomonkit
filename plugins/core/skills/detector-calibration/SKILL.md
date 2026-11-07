@@ -1,4 +1,5 @@
 ---
+name: detector-calibration
 description: Activates when writing or tuning a scanner, linter, regex matcher, security rule or health check, and before reporting a detector's counts as fact.
 ---
 

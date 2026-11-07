@@ -19,14 +19,40 @@ comes up.
 | `trust_autodiscover.py` | SessionStart (startup) | For each root you set to the `trusted` folder-trust level with `auto` on, marks the git repositories directly under it trusted in Claude Code when their `origin` owner is in the root's `owners` (one line per repository), and puts back a key Gnomonkit set there that Claude Code's file has since lost. Checks each repository again right before the write (a folder that has become a link, or one that no longer qualifies, is left alone), writes only `projects["<repository root>"].hasTrustDialogAccepted`, keeps a backup, writes nothing if the file changed meanwhile or has a format it doesn't recognise, and logs each change to `~/.gnomonkit/trust/audit.jsonl`. Skips roots whose folder hasn't changed; does everything, the write included, within 5 seconds and leaves the rest for the next start; shows at most 10 lines and a count; never blocks. `GNOMONKIT_TRUST_AUTO=off` turns it off. See [folder-trust levels](../../docs/ONBOARDING.md#folder-trust-levels). |
 | `plugin_freshness.py` | SessionStart (startup, resume), UserPromptSubmit | Says in one line, at start and in sessions already running (re-checked in the background at most hourly, never on the prompt path), when an enabled plugin from a GitHub marketplace is behind the marketplace's default branch, and how to apply it without a new session (`claude plugin marketplace update` and `claude plugin update` in a terminal, then `/reload-plugins`). Uses `gh` when present (private repos), else the public raw URL. Fail-soft and silent when offline; `GNOMONKIT_FRESHNESS=off` turns it off. A marketplace under the sync gate is reported from the gate instead: an approved update is offered, a held one says *update held for review* with the reason and no install commands, and the gate's own check (`gnomonkit sync check --if-due`) is started in the background at most hourly. See [docs/SYNC.md](../../docs/SYNC.md). |
 | `sync_guard.py` | Bash, PowerShell, Write, Edit, MultiEdit, NotebookEdit (before) | Stops an agent approving a sync-gate update for you: blocks tool writes under `~/.gnomonkit/sync/` (reads and the `gnomonkit sync` command are allowed), merging a pull request on your overlay through `gh pr merge` or `gh api` when its branch is `gnomonkit-sync/*`, it changes `sync/`, or `gh pr view` can't say (the repository read from `-R`/`--repo`, `GH_REPO` or the folder's remotes), and merging or pulling such a branch with git. Paths are resolved as the shell would (quotes, `~`, `.`/`..`, the working folder, `cd`). Fails closed on those targets and open otherwise; a guard, not a sandbox. See [docs/SYNC.md](../../docs/SYNC.md#the-guard-and-its-limits). |
-| `context_watch.py` | UserPromptSubmit | Reads the last turn's token usage from the tail of the transcript and, when the main context reaches the `context_budget` setting (default 250k tokens; 0 turns it off), tells the session to finish the current step, write a handoff brief, then start a fresh session from it (session-dispatch handoff) or `/compact`. Once per crossing and again every further 100k. Also counts the session's compactions: one is fine; at `max_compactions` (default 2; 0 turns it off) it asks Claude to write the handoff (`session-close`) and tells you a fresh session from it is recommended, once per count. Never blocks. |
+| `context_watch.py` | UserPromptSubmit | Reads the last turn's token usage from the tail of the transcript and, when the main context reaches the `context_budget` setting (default 250k tokens; 0 turns it off), tells the session to finish the current step, write a handoff brief, then hand off itself: it gets the exact `dispatch.py handoff <this folder> --retire <its own session id>` line (the interjector's session-dispatch) and is told never to ask you to `/compact` or to start a session. The one exception: a primary whose running subs report to its name may carry on into compaction until they have reported. Without the interjector it tells you where the handoff is. Once per crossing and again every further 100k. Also counts the session's compactions: one is fine; at `max_compactions` (default 2; 0 turns it off) the same handoff is asked for, once per count. `GNOMONKIT_DISPATCH_SCRIPT` names dispatch.py, or `off`. Never blocks. |
 | `page_nudge.py` | UserPromptSubmit | When your message asks for a breakdown, comparison, ranking or a "which should I" decision over data, points Claude at `report-pages` so the answer comes back as a page. Quiet for one-number questions, code tasks and short replies. Never blocks, never echoes your words; `GNOMONKIT_PAGE_NUDGE=off` turns it off. |
 | `compact_carryover.py` | PreCompact, SessionStart (compact) | Before a compaction, reads the transcript since the last one and writes a carry-over record to `~/.gnomonkit/carryover/<session>.json`: PR and issue numbers, background tasks and subagents still running, files edited, the last user message, unanswered questions, worktrees and the handoff file. After the compaction it injects that record (capped at 3,500 characters) and tells the agent to verify each item before relying on it. Deterministic, no model call, never blocks compaction; `GNOMONKIT_CARRYOVER=off` turns it off. |
 | `delegation_check.py` | Agent, Task (before) | The first time a session spawns a subagent, injects the short delegation checklist (`token-efficiency` §5.3). Suggests the read-only Explore agent when a general-purpose brief reads like a search or lookup, and the cheaper `collector` agent (or a `model` parameter) when an untyped spawn with no model reads like a small read-and-return job. Never blocks, never edits the call. |
 | `correction_watch.py` | UserPromptSubmit | Notices when your message reads like a correction ("you didn't…", "I had to tell you again", "make sure you…") and points Claude at `learned-triggers`. Never blocks, never echoes your words, no network. |
+| `approval_watch.py` | UserPromptSubmit, Stop | When your message approves something ("yes do that", "go ahead"), defers it ("later", "park it", "after the release") or picks from a numbered decision ("1. Switch"), adds one line telling Claude to file or update its work item (`gnomonkit work`) in that turn and name it in the reply. When the turn's message was a deferral and the turn ends with no work-item command run and no item named, asks once for the item before the turn ends (the second stop always goes through). Never blocks a prompt or a tool, never echoes your words, no network. `work.approval_watch` (or `GNOMONKIT_APPROVAL_WATCH`) is on, remind (the reminder only) or off; `work.approval_phrases` and `work.deferral_phrases` add your own phrases. |
 | `lessons_inject.py` | SessionStart (not resume), UserPromptSubmit, Write, Edit, MultiEdit, NotebookEdit (before) | Hands Claude lessons from your register ([docs/HISTORY.md](../../docs/HISTORY.md)): the always-load few at session start (pinned, then lessons from two or more sessions, at most 8), lessons matched to each prompt (at least two distinctive shared words, other repositories' never, none twice a session), and before a file's first edit the lessons that name it. Each is tagged `[L<n> · sessions · scope]` and Claude is asked which it used or set aside. Logs ids only. Never blocks. `memory.lessons` (or `GNOMONKIT_LESSONS`) is auto, on or off; auto, the default, is off where MemPalace is set up. |
-| `usage_allocation.py` | UserPromptSubmit | Holds each project to its share of the weekly usage budget (`gnomonkit usage`; [design](../../docs/specs/2026-10-29-usage-allocation-design.md)). For a prompt in a project with a share, counts the project's use this UTC ISO week from the transcripts (each API message once, subagents with their parent, priced as the effectiveness report prices them; cached in `~/.gnomonkit/usage-allocation.cache.json`, so only new lines are read, at most every 30 seconds and for 2 seconds at a time). From 80% of the share it tells you and Claude, once a session; at 100% it blocks the prompt, with the use, the share and the lift command, until the week ends or you run `gnomonkit usage lift`. A project with no share, no allocation file, or any error in counting: nothing, never a block. |
+| `usage_allocation.py` | UserPromptSubmit | Holds each project to its share of the weekly usage budget (`gnomonkit usage`). For a prompt in a project with a share, counts the project's use this UTC ISO week from the transcripts (each API message once, subagents with their parent, priced as the effectiveness report prices them; cached in `~/.gnomonkit/usage-allocation.cache.json`, so only new lines are read, at most every 30 seconds and for 2 seconds at a time). From 80% of the share it tells you and Claude, once a session; at 100% it blocks the prompt, with the use, the share and the lift command, until the week ends or you run `gnomonkit usage lift`. A project with no share, no allocation file, or any error in counting: nothing, never a block. |
 | `history_refresh.py` | SessionStart | When the last history index run is over 15 minutes old and none is running, starts `gnomonkit history index` as a hidden background process and returns at once. Prints nothing. `memory.history` (or `GNOMONKIT_HISTORY`) is auto, on or off; auto, the default, is off where MemPalace is set up. |
+| `release_gap.py` | SessionStart | Only in a checkout that has `release/config.json` (a repository published with signed release snapshots, docs/RELEASING.md), at most once a day per repository: when public-facing changes have waited longer than `release_after_days` (default 7), says so in one line with the next release's version. Local git refs only, no network. Fail-soft; `GNOMONKIT_RELEASE_GAP=off` turns it off. |
+
+A project can override a central skill for the router in a committed `.claude/gnomonkit-skills.json`,
+found by walking up from the working folder to the repository root:
+
+```json
+{"skills": {"copy-discipline": "off", "core:diff-review": "see docs/REVIEW.md"}}
+```
+
+`"off"` (or `false`) stops the suggestion; any other text replaces the load ask with that pointer.
+Keys are a skill's bare or plugin-qualified name. The supply-chain router reads the same file.
+
+The same file's `tooling` table declares the project's own tooling, so the skills stop prescribing
+generic GitHub steps where the project works another way:
+
+```json
+{"tooling": {"work_items": "an external tracker; see docs/TRACKER.md",
+             "pull_requests": "`make pr`", "commits": "type(scope): subject",
+             "worktrees": "`make worktree NAME=<task>`"}}
+```
+
+Session start shows every entry under PROJECT TOOLING (`session_profile.py`), and the router adds the
+entries that bear on a skill to that skill's suggestion (`pull_requests`, `commits` and `branches` to
+ship-through-prs, `worktrees` to folder-placement). The keys are listed in
+[docs/PROFILES.md](../../docs/PROFILES.md#a-projects-own-tooling).
 
 For sandboxed runs (such as Gnomonkit Bench): `GNOMONKIT_ROUTER_STATE_DIR` moves the router's state
 out of `~/.claude/skill-router`, and `GNOMONKIT_MEMORY_GLOB` sets which memory files the interlock reads
@@ -49,6 +75,8 @@ its own module under `gnomonkit_cmds/`.
 | `profile set key=value ...` | Checks every value against the schema, keeps `personal.toml.bak`, then writes all of them; on a bad value it prints the valid choices, exits 2 and writes nothing. `machine.shell` and `machine.kind` go to the machine profile and `plan.*` to the subscription file |
 | `profile unset key ...` | Back to the default |
 | `setup status` / `setup done` / `setup skipped` | First-run setup state (`~/.gnomonkit/onboarding.json`), profile, disclaimer, the machine's kind and memory backend (MemPalace is suggested on a personal machine only, never installed), launcher |
+| `hooks active [--plugin NAME] [--json]` | Would an agent that loads only the user settings (a tool built on the Agent SDK, such as Beluga) run this plugin's hooks: installed, switched on in the user `settings.json`, every hook script openable; exit 1 with the reason when not ([docs/BELUGA.md](../../docs/BELUGA.md)) |
+| `hooks check [--json]` | Which installed plugins' hook scripts Python can't open, with the error, and the stable folders (`plugins/cache/<marketplace>/`) an allow-list should name; exit 1 when one failed ([Application control](#application-control-and-path-allow-lists)) |
 | `setup security` | The settings that grant permissions, asked in a terminal (refuses without one): the orchestration grants, then the folder-trust levels (a level per root: `trusted`, `per-project` or `never`) |
 | `setup remote on\|off\|status [--project DIR ...] [--client terminal\|vscode\|any]` | For someone who works remotely or from the phone a lot: turns Claude Code's `remoteControlAtStartup` on or off in the user settings (`CLAUDE_CONFIG_DIR` honoured, the old file kept as `settings.json.bak`), records `working.remote` in the profile, sets `dispatch.primary_client` to `terminal` on `on` (a background primary the phone always sees; `--client` picks another, and `status` warns when a remote worker has a `vscode` tab client) and prints the checklist that stays yours, one block per `--project`: the `grants add` that lets that project's sessions start, hand off to and stop their own, and the folder trust. Never runs those itself |
 | `grants list [--json]` | The orchestration grants (`~/.gnomonkit/grants.toml`), numbered, and any problem with the file. Read-only |
@@ -61,6 +89,7 @@ its own module under `gnomonkit_cmds/`.
 | `grants deny-rules` | Prints the `permissions.deny` lines that make Claude Code refuse edits to the grants file and session commands typed into a shell; never edits settings |
 | `overlay init DIR [--name N] [--github OWNER/NAME]` | Makes a private overlay in an empty or missing folder from synthetic templates and runs `git init`; commits only when your git identity is set. Prints the commands for a private remote and runs none ([docs/OVERLAY.md](../../docs/OVERLAY.md)) |
 | `overlay convert REPO [--apply]` | The plan for bringing an existing rules repository into the format; `--apply` copies into the layout and never moves, overwrites or deletes |
+| `audit [DIR] [--overlay D] [--report FILE] [--apply]` | Audits a newly connected project: ICM-aware layout, project skills and rule files that belong in your overlay, and overlay setup steps where you have none. Prints a report (`--report x.html` makes a report page); changes nothing until `--apply`, which copies portable skills into the overlay after you type the word in a terminal and never deletes or overwrites ([docs/AUDIT.md](../../docs/AUDIT.md)) |
 | `overlay check [DIR]` / `overlay link [DIR]` | Validates an overlay (exit 0 passed, 1 problems, 2 not an overlay); prints the commands that connect it on this machine and runs none |
 | `install-launcher [--dir D]` | Writes `gnomonkit` (sh) and `gnomonkit.cmd` to `~/.gnomonkit/bin`. They find core through `installed_plugins.json`, so they keep working after an update. Prints the PATH line; never edits your shell profile |
 | `sync adopt <marketplace>` | Puts a marketplace under the sync gate: fetches it into quarantine, pins the installed commit, checks it out to `~/.gnomonkit/sync/approved/`, and prints the steps that point Claude Code at that copy (it runs none of them). See [docs/SYNC.md](../../docs/SYNC.md) |
@@ -110,7 +139,7 @@ Spawn them with `subagent_type` `collector` or `checker`. The `delegation_check`
 The context budget is the `context_budget` setting (default 250k tokens; 0 turns it off), also
 `GNOMONKIT_CONTEXT_BUDGET` or `context.context_budget` in the profile. `effectiveness.py --recommend`
 suggests a per-project value from your own usage. Past it, `context_watch` tells the session once per
-crossing to finish the step and hand off or compact; it never blocks.
+crossing to finish the step and hand off itself (never to ask you to compact); it never blocks.
 
 ## Skills
 
@@ -145,7 +174,7 @@ crossing to finish the step and hand off or compact; it never blocks.
 | `stacked-pr-conflicts` | handing over more than one PR at once |
 | `preemptive-env-audit` | a workload first runs on a new machine, VM, CI runner or container |
 | `session-close` | a session is ending |
-| `work-items` | a task will outlast the session, a background session or a handoff starts, or the user asks what is open, in progress or next: GitHub work items through `gnomonkit work`, issue text treated as untrusted data |
+| `work-items` | the user approves, defers or picks an option, or asks for something that won't finish this turn (the item is filed in that same turn and named in the reply); a task will outlast the session, a background session or a handoff starts, or the user asks what is open, in progress or next: GitHub work items through `gnomonkit work`, issue text treated as untrusted data; memory files, handoffs and compaction summaries are not tracking |
 | `silent-no-op` | a job or pipeline finished green and may have done nothing |
 | `alert-routing` | building anything that sends alerts |
 | `states-that-did-not-exist-yet` | code was written against the states that existed at the time |
@@ -195,7 +224,22 @@ non-blocking error: the session goes on with no interlock and no nudges. So ever
 Gnomonkit `hooks.json` starts the same way:
 
 ```sh
-case "$OSTYPE" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec "$py" "${CLAUDE_PLUGIN_ROOT}/hooks/<hook>.py"
+case "$OSTYPE" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec "$py" -c "<loader>" "${CLAUDE_PLUGIN_ROOT}/hooks/<hook>.py"
+```
+
+where `<loader>` is ten lines of Python, the same in every command:
+
+```python
+import os,sys,runpy
+s=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)
+try:open(s,'rb').close()
+except OSError as e:
+ import json
+ try:ev=json.load(sys.stdin).get('hook_event_name')
+ except Exception:ev=None
+ ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))
+ sys.exit(0)
+runpy.run_path(s,run_name='__main__')
 ```
 
 - **macOS and Linux:** `python3` when it exists (so a legacy Python 2 `python` is never picked),
@@ -207,10 +251,37 @@ case "$OSTYPE" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>
   process, so a hook is never run twice and a deliberate block (exit 2) reaches Claude Code unchanged.
   A `python || python3` fallback would re-run a hook that failed or blocked.
 - **No extra process.** `case`, `command -v` and `exec` are shell builtins; the line adds no fork.
+- **A script Python can't open is skipped, not a block.** Plain `python hook.py` exits 2 when it
+  can't open the file, and exit 2 from a `PreToolUse` hook blocks the call, so an application-control
+  tool that refuses Python access to the plugin cache would block every tool call. The loader checks
+  the file first: if it can't be opened the hook exits 0 and does nothing, and at session start it
+  prints one line naming the file and the error. Otherwise it runs the script as `python hook.py`
+  would: same `sys.argv`, `__file__`, `sys.path[0]`, stdin and exit code.
 - **Windows without Git Bash** runs hooks in PowerShell, where this line can't parse. Install Git for
   Windows (or set `CLAUDE_CODE_GIT_BASH_PATH`), as Claude Code's own hooks documentation advises.
 
 `tests/test_plugin_hooks.py` fails any hook command that doesn't use this exact form.
+
+### Application control and path allow-lists
+
+Claude Code installs each plugin in a folder named for its version,
+`<config>/plugins/cache/<marketplace>/<plugin>/<version>/`, where `<config>` is `CLAUDE_CONFIG_DIR`,
+else `~/.claude`. Every update makes a new version folder, so an exception that names it stops
+matching at the next update. Allow the marketplace folder instead, which stays the same:
+`<config>/plugins/cache/<marketplace>/` (for a marketplace added as `gnomonkit`, that is
+`~/.claude/plugins/cache/gnomonkit/`). It holds the hook scripts and every helper the skills and the
+`gnomonkit` command run.
+
+To see what your policy blocks, run:
+
+```text
+python "<core>/gnomonkit.py" hooks check
+```
+
+It lists every hook script that Python could not open, with the error, then the stable folders to
+allow; it exits 1 when one failed (`--json` for a script). It tries the files with the Python and
+account you run it from, so a policy that treats Python started by Claude Code differently can still
+differ. If the command itself won't start, Python can't read the core plugin's folder at all.
 
 ### One process per event
 

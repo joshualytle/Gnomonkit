@@ -1,4 +1,5 @@
 ---
+name: owner-decides-claims
 description: Activates before writing a product claim, price, launch status, integration list, compliance or legal text, competitor comparison or biographical fact.
 ---
 

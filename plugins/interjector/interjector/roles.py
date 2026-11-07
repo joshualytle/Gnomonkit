@@ -69,11 +69,17 @@ PENDING = "name:"                     # a record whose id `claude --bg` did not 
 GH_TIMEOUT_S = 15
 SCAN_BYTES = 2_000_000                # how far into a transcript the empty check reads before giving up
 TAIL_BYTES = 512_000                  # how much of a transcript's end is read for its last reply
-DEFAULTS = {"auto_stop": True, "stop_timeout_minutes": 15, "primary_client": "any", "tab_seconds": 20,
-            "primary_model": "", "primary_effort": "medium", "sub_model": "sonnet", "sub_effort": "medium"}
+DEFAULTS = {"auto_stop": True, "revive": True, "stop_timeout_minutes": 15, "primary_client": "any", "tab_seconds": 20,
+            "primary_model": "", "primary_effort": "medium", "sub_model": "sonnet", "sub_effort": "medium",
+            "cleanup": "off", "cleanup_threshold": 3, "worktrees_root": "", "archive_after_days": 0,
+            "board_token": "",
+            "plan_cap": 3, "plan_projects": ""}
+MAX_PLAN_CAP = 20
 MAX_TIMEOUT_MINUTES = 24 * 60
 MAX_TAB_SECONDS = 300
+MAX_ARCHIVE_DAYS = 3650
 CLIENTS = ("any", "terminal", "vscode")
+CLEANUP_MODES = ("off", "safe", "ask")    # dispatch.cleanup: report only, act on SAFE leftovers, ask for each
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL = re.compile(r"[a-z0-9][a-z0-9.\[\]-]{0,63}$")   # an alias or an id; nothing a shell would re-read
 _TRUE, _FALSE = ("true", "yes", "on", "1"), ("false", "no", "off", "0")
@@ -256,6 +262,40 @@ def is_archived(rec, state: str) -> bool:
 
 
 # ---- names -------------------------------------------------------------------------------------
+# The phone title: what Remote Control lists a session as. The Claude mobile app shows nothing but this
+# title, so it leads with the role: `★ <project>` for the primary, `<project> › <task>` for a sub. Session
+# names (--name) keep the naming scheme, which the rest of dispatch reads.
+PRIMARY_MARK = "★"
+SUB_SEP = " › "
+
+
+def primary_version(name) -> str:
+    """The `<N>` of a primary named `<repo>:main-v<N>` (by the naming scheme), "" for any other name."""
+    m = re.fullmatch(r"main-v(\d+)", task_part(name)) if name else None
+    return m.group(1) if m else ""
+
+
+def phone_title(role: str, project, task: str = "", name=None) -> str:
+    """`★ <repo> v<N>` for a primary named `<repo>:main-v<N>` (so the newest number is the current primary),
+    `★ <repo>` for any other primary, `<repo> › <task>` for a sub."""
+    repo = N.repo_label(str(project or "")) or "session"
+    if role == PRIMARY:
+        v = primary_version(name)
+        return f"{PRIMARY_MARK} {repo} v{v}" if v else f"{PRIMARY_MARK} {repo}"
+    t = N.slug(task or "") or "task"
+    return f"{repo}{SUB_SEP}{t}"
+
+
+def old_title(title) -> str:
+    """What a retired primary's title is renamed to: no ★, `(old)` after it (`★ demo v1` -> `demo v1 (old)`)."""
+    t = str(title or "").removeprefix(PRIMARY_MARK).strip()
+    return f"{t} (old)" if t else "(old)"
+
+
+def has_mark(title) -> bool:
+    return str(title or "").startswith(PRIMARY_MARK)
+
+
 def task_part(name) -> str:
     """The `{task}` of a title, read with the naming scheme (`demo-repo:release` -> `release`,
     `sub:release/review` -> `review` by default); a title the scheme doesn't make, as it is."""
@@ -473,7 +513,7 @@ def _profile_table() -> dict:
 
 
 def _valid(name: str, v):
-    if name == "auto_stop":
+    if name in ("auto_stop", "revive"):
         return v if isinstance(v, bool) else None
     if name == "stop_timeout_minutes":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
@@ -483,6 +523,21 @@ def _valid(name: str, v):
         return min(v, MAX_TAB_SECONDS) if ok else None
     if name == "primary_client":
         return v.lower() if isinstance(v, str) and v.lower() in CLIENTS else None
+    if name == "cleanup":
+        return v.lower() if isinstance(v, str) and v.lower() in CLEANUP_MODES else None
+    if name == "cleanup_threshold":
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+        return int(v) if ok else None
+    if name == "archive_after_days":
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+        return min(v, MAX_ARCHIVE_DAYS) if ok else None
+    if name == "board_token":     # a usable length, and nothing a header or a URL would mangle
+        return v.strip() if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,200}", v.strip()) else None
+    if name in ("worktrees_root", "plan_projects"):
+        return v.strip() if isinstance(v, str) else None
+    if name == "plan_cap":
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1
+        return min(int(v), MAX_PLAN_CAP) if ok else None
     if name.endswith("_model"):
         return valid_model(v)
     if name.endswith("_effort"):
@@ -508,9 +563,13 @@ def valid_effort(v):
 
 def _from_text(name: str, raw: str):
     s = raw.strip().lower()
-    if name == "auto_stop":
+    if name in ("auto_stop", "revive"):
         return True if s in _TRUE else False if s in _FALSE else None
-    if name in ("stop_timeout_minutes", "tab_seconds"):
+    if name in ("worktrees_root", "plan_projects"):
+        return raw.strip()
+    if name == "board_token":
+        return _valid(name, raw.strip())
+    if name in ("stop_timeout_minutes", "tab_seconds", "cleanup_threshold", "archive_after_days", "plan_cap"):
         try:
             return _valid(name, float(s))
         except ValueError:
@@ -602,7 +661,8 @@ def is_empty(entry, state: str) -> bool:
     """An idle interactive session with no transcript, or one holding no prompt and no reply. Busy and
     waiting sessions are never empty here, nor background ones (they start with a prompt, so one whose
     transcript isn't found is still real work), nor one whose session id the list doesn't give."""
-    if state != "idle" or not isinstance(entry, dict) or entry.get("kind") == "background":
+    if state != "idle" or not isinstance(entry, dict) or entry.get("kind") == "background" \
+            or entry.get("backend"):
         return False
     sid = entry.get("sessionId")
     if not sid:

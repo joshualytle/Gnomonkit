@@ -1,18 +1,42 @@
 ---
-description: MUST run when the user signals the session is ending ('wrap up', 'we're done', 'before I open a new session'); never let a session end without it.
+name: session-close
+description: MUST run when the user signals the session is ending ('wrap up', 'we're done', 'before I open a new session') or a handoff is about to be written; never let a session end without it.
 ---
 
-> Full trigger text: MUST run whenever the user signals a session is ending - "close out", "wrap up", "we're done", "before I open a new session", "anything else before we close". Runs the project's own session-close checklist skill when one exists; otherwise runs the minimal portable close. Never let a session end without this.
+> Full trigger text: MUST run whenever the user signals a session is ending - "close out", "wrap up", "we're done", "before I open a new session", "anything else before we close" - and before any handoff is written or a replacement session is dispatched. Runs the open-asks sweep first, always; then the project's own session-close checklist skill when one exists, otherwise the minimal portable close. Never let a session end without this.
 
 # Session close is never skipped
 
 Every session close runs a close-out discipline. Chat context does not
 survive into the next session — anything not written to a file is lost.
 
+**Step 0 — the open-asks sweep (mandatory, before any handoff, whichever
+checklist runs).** Approvals and deferrals given in chat are the work
+most easily lost: they get answered, then live only in this chat, a memory
+file or a handoff, and no later session sees them. So before the handoff:
+
+1. **List every ask, approval and deferral from this session**: each
+   request the user made, each "yes do that" / "go ahead" / "1." answering
+   a numbered decision, each "later" / "not now" / "after X". Read back
+   through the conversation (and the compaction summary, if there is one);
+   do not work from memory of it.
+2. **Map each one to a work item**: one that exists (`gnomonkit work list`,
+   then `work note` / `work next` on it) or a new one (`gnomonkit work new`).
+   An ask that was finished in the session maps to "done in this session"
+   with the commit or PR that did it, not to an item.
+3. **State the count in the close report**: "N asks this session: X done,
+   Y filed as items (refs), Z added to existing items (refs)". Any ask
+   left unmapped is named there as unfiled, with the reason.
+
+**A handoff with unfiled asks is incomplete.** Memory files, handoff
+files, todo lists and compaction summaries are not tracking (see the
+work-items skill); they can point at an item, never replace one.
+
 **Step 1 — prefer the project's own checklist.** If the repo has a
 session-close skill (e.g. a project's own multi-step close checklist) or a
 CLAUDE.md session-close section, invoke/follow THAT — it encodes
-project-specific registers this generic skill can't know.
+project-specific registers this generic skill can't know. The sweep in
+Step 0 and the "Work items" section of the handoff (below) still apply.
 
 **Step 2 — otherwise, the minimal portable close:**
 
@@ -31,17 +55,45 @@ project-specific registers this generic skill can't know.
    `gnomonkit work state <ref> blocked|review|open "..."` if it is not
    still being worked, or `gnomonkit work close <ref> --note "..."` when
    it is done. The next session reads the item, not this chat (see the
-   work-items skill).
+   work-items skill). Then run `gnomonkit work list` and put what it
+   shows in the close report, so open items whose Next step is stale are
+   seen, not just the ones this session touched.
 3. **Follow-ups written down:** grep your own messages for "remember",
    "make sure", "when you", "don't forget" — each one must live in a
-   file, not just chat.
+   work item (or the project's tracker), not just chat or a memory file.
 4. **Version + release notes** per the project's rules, when user-visible
    changes shipped.
 5. **PR opened/refreshed** for the working branch (owner merges; agent
    never merges).
 6. **Paste-ready handoff note** as the final message, in a single fenced
    markdown block: picking-up-at SHA, shipped arcs, owner-state notes,
-   next item, open blockers.
+   next item, open blockers, and a required `## Work items` section
+   (template below). The handoff file in step 2 carries the same section.
+
+**The handoff's required section.** Every handoff (the file, the
+paste-ready note, and a dispatch `handoff` brief) ends with:
+
+```markdown
+## Work items
+- Touched: owner/name#12 (next step written), owner/name#15 (closed)
+- Opened this session: owner/name#21 (deferred: <one line>), owner/name#22 (approved: <one line>)
+- Asks this session: 7 (4 done in-session, 2 opened above, 1 added to #12); unfiled: none
+```
+
+A handoff without it, or with an unfiled ask that has no stated reason,
+is not finished: go back to Step 0.
+
+**At the context budget or the compaction cap, the session hands itself
+off.** When core's context watch says so, this close runs because the
+session is full, not because the user is leaving. With the interjector's
+session-dispatch installed, the last step is yours: run the
+`dispatch.py handoff <this folder> --file <the handoff> --retire <your own id>`
+line the notice gives, after telling the user the new session's name.
+Never end with "run /compact" or "start a fresh session from the handoff",
+and never ask the user to compact, or to start or open a session: that is
+the job dispatch does. The one exception: a primary whose running subs report to
+its name may carry on into compaction until they have reported, then
+hands off. Without session-dispatch, say where the handoff file is.
 7. **Rule harvest:** anything this session taught that generalizes across
    projects → propose it for Gnomonkit core or the user's overlay (see the
    central-rules-sync skill); project-specific lessons → the project's

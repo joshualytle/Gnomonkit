@@ -1,4 +1,5 @@
 ---
+name: release-pipeline-traps
 description: Activates when writing or debugging a release workflow, uploading artifacts to R2/S3/B2, wiring a release event, or when a release job dies after the build succeeded.
 ---
 

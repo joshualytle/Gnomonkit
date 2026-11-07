@@ -1,4 +1,5 @@
 ---
+name: hardware-paths-are-owner-decisions
 description: Activates when a driver, GPU backend, acceleration path, codec or vendor runtime is about to be disabled, blocked, swapped or dropped, even by an automatic fallback.
 ---
 

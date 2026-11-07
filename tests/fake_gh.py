@@ -99,7 +99,8 @@ def install(folder) -> FakeGitHub:
 
 # ---- the executable ---------------------------------------------------------------------------------
 _VALUED = {"--repo", "--json", "--label", "--state", "--limit", "--search", "--title", "--body-file",
-           "--add-label", "--remove-label", "--color", "--description", "--comment", "--body"}
+           "--add-label", "--remove-label", "--color", "--description", "--comment", "--body", "-R", "-X",
+           "--input", "--head", "--base", "-L", "--milestone"}
 
 
 def _parse(argv):
@@ -127,6 +128,13 @@ def _die(msg, code=1):
     sys.exit(code)
 
 
+def _milestone(r, title):
+    found = next((x for x in r.get("milestones", []) if x["title"] == title), None)
+    if found is None:
+        _die("could not add to milestone '%s': '%s' not found" % (title, title))
+    return {"number": found["number"], "title": found["title"]}
+
+
 def _pick(issue, fields):
     return {f: issue.get(f) for f in fields.split(",")}
 
@@ -151,7 +159,10 @@ def main(argv) -> int:
         _die("error connecting to api.github.com", 1)
     pos, o = _parse(argv)
     one = lambda k: (o.get(k) or [None])[-1]  # noqa: E731
-    repo = one("--repo")
+    repo = one("--repo") or one("-R")
+    if pos[:1] in (["api"], ["pr"]) or pos[:2] in (["repo", "create"], ["repo", "clone"]):
+        import fake_gh_repos
+        return fake_gh_repos.handle(fake, d, pos, one)
     if pos[:2] == ["repo", "view"]:
         name = pos[2] if len(pos) > 2 else d["cwd"].get(os.path.normcase(os.path.abspath(os.getcwd())))
         if name is None:
@@ -169,9 +180,14 @@ def main(argv) -> int:
         print(json.dumps(r["labels"]))
         return 0
     if pos[:2] == ["label", "create"]:
-        if any(x["name"] == pos[2] for x in r["labels"]):
+        have = [x for x in r["labels"] if x["name"] == pos[2]]
+        if have and "--force" in pos:
+            have[0].update(color=one("--color"), description=one("--description"))
+            fake.save(d)
+            return 0
+        if have:
             _die("label with name \"%s\" already exists; use `--force` to update its color and description" % pos[2])
-        r["labels"].append({"name": pos[2]})
+        r["labels"].append({"name": pos[2], "color": one("--color"), "description": one("--description")})
         fake.save(d)
         return 0
     if pos[:2] == ["issue", "list"]:
@@ -206,6 +222,8 @@ def main(argv) -> int:
             "number": number, "title": one("--title"), "body": body, "state": "OPEN",
             "labels": [{"name": x} for x in names], "url": "https://github.com/%s/issues/%d" % (repo, number),
             "createdAt": _now(), "updatedAt": _now(), "closedAt": None, "comments": []}
+        if one("--milestone"):
+            r["issues"][str(number)]["milestone"] = _milestone(r, one("--milestone"))
         fake.save(d)
         print("https://github.com/%s/issues/%d" % (repo, number))
         return 0

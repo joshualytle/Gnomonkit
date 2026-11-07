@@ -4,6 +4,7 @@
     python -m bench run --mode quick ...    1 rep, gnomonkit arm only
     python -m bench run --mode full --yes   every scenario x 3 reps x bare/written/gnomonkit
     python -m bench report RESULTS_JSON     HTML page + README block
+    python -m bench rescore RESULTS_JSON    re-run today's checkers on a round's saved runs; no Claude
     python -m bench compare OLD NEW         per scenario and arm, old k/n vs new k/n
     python -m bench gate RESULTS --family F --arm A    exit 0 = ship, 1 = hold
 
@@ -116,6 +117,9 @@ def _publish(args) -> int:
     from bench import published
     if args.check:
         bad = published.stale(published.load())
+        second = published.load_second()
+        if second is not None:
+            bad += published.stale(second, second=True)
         for p in bad:
             print(f"stale: {p} -- run `python -m bench publish <results.json>`")
         return 1 if bad else 0
@@ -124,9 +128,22 @@ def _publish(args) -> int:
         return 2
     results = load_results(Path(args.results))
     s = published.summary(results, as_of(results, Path(args.results)), args.mode)
-    for p in published.write(s):
+    for p in published.write(s, second=args.second):
         print(f"updated {p}")
-    print(f"published round {s['round']} -> {published.LATEST}")
+    print(f"published round {s['round']} -> {published.SECOND if args.second else published.LATEST}")
+    return 0
+
+
+def _rescore(args) -> int:
+    import json
+    from bench.rescore import rescore
+    src = Path(args.results)
+    new, stats = rescore(load_results(src), src.parent)
+    for sc, arm, rep, old, now in stats["changed"]:
+        print(f"{sc:<34} {arm:<10} rep {rep}: {old} -> {now}")
+    dest = Path(args.out) if args.out else src.with_name("results-rescored.json")
+    dest.write_text(json.dumps(new, indent=1), encoding="utf-8")
+    print(f"{stats['rescored']} rescored, {stats['kept']} kept as recorded, {len(stats['changed'])} changed -> {dest}")
     return 0
 
 
@@ -173,7 +190,13 @@ def parser() -> argparse.ArgumentParser:
     pub = sub.add_parser("publish", help="make a round the published one: bench/latest.json and both README tables")
     pub.add_argument("results", nargs="?", help="the round's results.json (omit with --check)")
     pub.add_argument("--mode", default="container", help="how the round ran, for the bench README line")
-    pub.add_argument("--check", action="store_true", help="exit 1 if a README table differs from bench/latest.json")
+    pub.add_argument("--check", action="store_true",
+                     help="exit 1 if a README table differs from bench/latest.json or bench/second.json")
+    pub.add_argument("--second", action="store_true",
+                     help="publish as the second-model round: bench/second.json and its bench README table only")
+    rs = sub.add_parser("rescore", help="re-run today's checkers on a round's saved runs; no Claude")
+    rs.add_argument("results", help="the round's results.json; its run folders must sit beside it")
+    rs.add_argument("--out", help="where to write (default: results-rescored.json beside the input)")
     c = sub.add_parser("compare", help="old vs new round")
     c.add_argument("old")
     c.add_argument("new")
@@ -195,6 +218,8 @@ def main(argv=None, launcher=None) -> int:
         return _report(args)
     if args.cmd == "publish":
         return _publish(args)
+    if args.cmd == "rescore":
+        return _rescore(args)
     if args.cmd == "compare":
         return _compare(args)
     return _gate(args)

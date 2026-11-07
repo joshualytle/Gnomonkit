@@ -3,8 +3,16 @@
 
 Every turn re-reads the whole context, so a session that keeps running at a large context pays for
 it on every message. This reads the last assistant turn's `usage` from the session transcript and,
-when input + cache_read + cache_creation reaches the budget, tells both the agent (additionalContext)
-and the user (systemMessage) to write the handoff and then /compact or start a fresh session.
+when input + cache_read + cache_creation reaches the budget, tells the agent (additionalContext) to
+finish the step, write the handoff and hand the work off itself, and the user (systemMessage) that it
+will. "Hand off itself" means the interjector's session-dispatch: the agent is given the exact
+`dispatch.py handoff <this folder> --file <handoff> --retire <its own session id>` line, so it never
+asks the user to /compact or to start or open a session. The one exception, written into the same
+text: a primary whose running subs report to its name may carry on into compaction until they have
+reported, because a handoff renames the primary and their reports would go to the old name. Without
+the interjector (no dispatch.py beside this plugin, or GNOMONKIT_DISPATCH_SCRIPT=off) the agent can't
+start a session, so it tells the user where the handoff is instead. GNOMONKIT_DISPATCH_SCRIPT may also
+name the script's path.
 
 Budget: the core plugin's `context_budget` option (CLAUDE_PLUGIN_OPTION_CONTEXT_BUDGET, or
 GNOMONKIT_CONTEXT_BUDGET), else the personal profile's `context.context_budget`, default 250000
@@ -18,13 +26,11 @@ leaves a `system` entry with subtype `compact_boundary` (or a user entry with `i
 and each one drops detail. When the count reaches the core plugin's `max_compactions` option
 (CLAUDE_PLUGIN_OPTION_MAX_COMPACTIONS, or GNOMONKIT_MAX_COMPACTIONS), else the personal profile's
 `context.max_compactions`, default 2, 0 = off, the agent is
-told to write the session handoff (core:session-close). That cap counts automatic compactions; the
-user's own /compact runs (boundary trigger "manual") count against a separate allowance, the
-`manual_compactions` option (CLAUDE_PLUGIN_OPTION_MANUAL_COMPACTIONS, or GNOMONKIT_MANUAL_COMPACTIONS),
-else the profile's `context.manual_compactions`, default 1. While some of it is left, the user is told
-they can still /compact or start a fresh session; once it is spent, or a manual compaction goes past
-it, a fresh session started from the handoff is recommended. It speaks once per count, so a further
-compaction speaks again.
+told to write the session handoff (core:session-close) and hand off itself, as above. That cap counts
+automatic compactions; the user's own /compact runs (boundary trigger "manual") count against a
+separate allowance, the `manual_compactions` option (CLAUDE_PLUGIN_OPTION_MANUAL_COMPACTIONS, or
+GNOMONKIT_MANUAL_COMPACTIONS), else the profile's `context.manual_compactions`, default 1, and speak
+once a manual compaction goes past it. It speaks once per count, so a further compaction speaks again.
 
 For the token count only the tail of the transcript is read (it seeks near the end). The compaction
 count reads only the bytes added since the previous prompt (the offset lives in the state file), so a
@@ -218,29 +224,80 @@ def _write_state(path: str, state: dict) -> None:
         json.dump(state, fh)
 
 
-def message(ctx: int, limit: int) -> str:
+def dispatch_script() -> str | None:
+    """The interjector's dispatch.py when it is installed beside this plugin, else None.
+
+    GNOMONKIT_DISPATCH_SCRIPT wins: a path to the script, or off/none/0 for "not installed". Otherwise
+    the source layout (plugins/core beside plugins/interjector) and the plugin cache layout
+    (<marketplace>/core/<version> beside <marketplace>/interjector/<version>, the newest version) are
+    looked at."""
+    raw = (os.environ.get("GNOMONKIT_DISPATCH_SCRIPT") or "").strip()
+    if raw.lower() in ("off", "none", "0", "no", "false"):
+        return None
+    if raw:
+        return raw if os.path.isfile(raw) else None
+    tail = ("skills", "session-dispatch", "dispatch.py")
+    core = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    beside = os.path.join(os.path.dirname(core), "interjector", *tail)
+    if os.path.isfile(beside):
+        return beside
+    cache = os.path.join(os.path.dirname(os.path.dirname(core)), "interjector")
+    try:
+        versions = [v for v in os.listdir(cache) if os.path.isfile(os.path.join(cache, v, *tail))]
+    except OSError:
+        return None
+
+    def key(v: str):
+        return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.+-]", v))
+    return os.path.join(cache, max(versions, key=key), *tail) if versions else None
+
+
+EXCEPTION = ("The one exception: a primary whose running subs report to its name may carry on into compaction "
+             "instead, until those subs have reported (a handoff renames the primary, so their reports would "
+             "miss it); then hand off.")
+
+
+def hand_off(session: str, cwd: str, script: str | None) -> str:
+    """What the agent does once the handoff is written: start the fresh session itself."""
+    if not script:
+        return ("then tell the user the handoff is written and where it is. Session-dispatch (the interjector "
+                "plugin) is not installed, so you cannot start the fresh session yourself.")
+    folder = cwd or "<this project's folder>"
+    sid = session or "<your session id>"
+    cmd = (f'"{sys.executable}" "{script}" handoff "{folder}" --task "<the next step>" '
+           f"--file <the handoff file> --retire {sid}")
+    return ("then hand the work off yourself, as the last thing you do: " + cmd + " . It starts the fresh "
+            "session and stops this one once that has started, so say first what the user needs to know, "
+            "including the new session's name and where to reach it. Never ask the user to /compact, or to "
+            "start or open a session: that is your job. " + EXCEPTION)
+
+
+def message(ctx: int, limit: int, session: str = "", cwd: str = "", script: str | None = None) -> str:
     return (f"Context is at {ctx // 1000}k tokens (budget {limit // 1000}k), and every turn re-reads all of it. "
-            "Finish the current step, then start no new work: write the handoff (a written brief with state, "
-            "decisions and next step), then either start a fresh session from it (session-dispatch handoff) "
-            "or ask the user to /compact. This is a nudge, not a block.")
+            "Finish the current step, then start no new work: write the handoff (core:session-close: a "
+            "written brief with state, decisions and next step, on disk), " + hand_off(session, cwd, script)
+            + " This is a nudge, not a block.")
 
 
-def compaction_context(n: int, left: int = 0) -> str:
-    if left > 0:
-        then = (f"then tell the user it is written and that they can run /compact ({left} manual "
-                "compaction(s) left in their allowance) or start a fresh session from it.")
-    else:
-        then = "then tell the user it is written and that a fresh session started from it is recommended."
+def notice(ctx: int, limit: int, script: str | None = None) -> str:
+    head = f"Context is at {ctx // 1000}k tokens (budget {limit // 1000}k), and every turn re-reads all of it. "
+    if script:
+        return head + ("Claude will finish the current step, write the handoff and hand the work to a fresh "
+                       "session itself.")
+    return head + ("Claude will finish the current step and write the handoff; start a fresh session from it "
+                   "(the interjector plugin would let Claude do that itself).")
+
+
+def compaction_context(n: int, session: str = "", cwd: str = "", script: str | None = None) -> str:
     return (f"This session has been compacted {n} times, and each compaction drops detail. Before more "
             "work, write the session handoff (core:session-close: state, decisions, next step, on disk), "
-            + then)
+            + hand_off(session, cwd, script))
 
 
-def compaction_notice(n: int, left: int = 0) -> str:
-    if left > 0:
-        return (f"This session has been compacted {n} times. Once Claude has written the handoff you can "
-                f"/compact ({left} manual compaction(s) left) or start a fresh session from it; start a fresh "
-                "session whenever you notice it forgetting things.")
+def compaction_notice(n: int, script: str | None = None) -> str:
+    if script:
+        return (f"This session has been compacted {n} times. Claude is writing the handoff and will hand the "
+                "work to a fresh session itself.")
     return (f"This session has been compacted {n} times. A fresh session started from the handoff Claude "
             "is writing is recommended; do the same whenever you notice it forgetting things.")
 
@@ -261,6 +318,9 @@ def main() -> int:
         state = _read_state(state_path)
         before = dict(state)
         to_agent, to_user = [], []
+        session = str(data.get("session_id") or "")
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else ""
+        script = dispatch_script()
 
         if limit > 0:
             ctx = last_context(path)
@@ -272,8 +332,8 @@ def main() -> int:
                     level = (ctx - limit) // STEP
                     if level > _int(state, "level", -1):
                         state["level"] = level
-                        to_agent.append(message(ctx, limit))
-                        to_user.append(message(ctx, limit))
+                        to_agent.append(message(ctx, limit, session, cwd, script))
+                        to_user.append(notice(ctx, limit, script))
 
         if cap > 0:
             old = _int(state, "offset", 0)
@@ -287,9 +347,8 @@ def main() -> int:
             auto = n - min(man, n)
             if (auto >= cap or man > allowance) and n > _int(state, "said", 0):
                 state["said"] = n
-                left = max(0, allowance - man)
-                to_agent.append(compaction_context(n, left))
-                to_user.append(compaction_notice(n, left))
+                to_agent.append(compaction_context(n, session, cwd, script))
+                to_user.append(compaction_notice(n, script))
 
         if state != before:
             _write_state(state_path, state)

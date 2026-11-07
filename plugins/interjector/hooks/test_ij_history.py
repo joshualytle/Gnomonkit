@@ -60,8 +60,97 @@ ASSUMED = ("I created the `exports` branch from `master` and switched to it.\n\n
            "convention, so I used a plain name. If you'd rather have a prefix like `feature/exports`, I can "
            "rename it with `git branch -m`.")
 check("an assumption offered for correction is searched", H.asks_user(ASSUMED) is not None)
+# An answer that ends on a common closer asks nothing: no search, so no hold on an answered turn.
+check("answer ending 'let me know if ...' is not a hand-off",
+      H.asks_user("The cache is keyed on the path, so renames miss it.\n\n"
+                  "Let me know if anything else looks off.") is None)
+check("'I'll confirm once CI passes' is not a hand-off",
+      H.asks_user("The fix is pushed.\n\nI'll confirm once CI passes.") is None)
+check("a closer after a question to the user still is",
+      "retention" in (H.asks_user("Which retention period do you want?\n\nLet me know and I'll write it.") or ""))
+
+# relevant -----------------------------------------------------------------------------------------
+check("a result holding the question's words is relevant",
+      H.relevant("Which region should the bucket use?", "[1] bucket region: eu-west-2"))
+check("a result matching only the task is not",
+      not H.relevant("Which region should the bucket use?", "[1] renamed the login page styles"))
+check("a vague question is not judged", H.relevant("What should it be called?", "[1] anything at all"))
 check("finished work with an earlier question is not a hand-off",
       H.asks_user("Should I add tests? I did, they pass.\n\nAll done.") is None)
+check("'question' and 'confirm' are too common to count as overlap",
+      not H.relevant("Can you confirm the question about rollout stages?", "[1] question: confirm the cache flag"))
+check("the question's own subject still counts beside them",
+      H.relevant("Can you confirm the question about rollout stages?", "[1] rollout: confirm in stages"))
+
+# Status closers are not questions: a to-do list, a reminder that items still stand, a go-ahead line.
+QUIET = [
+    ("a list of pending user actions", "Waiting on you: 1. Install the health check (command above). "
+                                       "2. Release 0.0.4."),
+    ("the same list across lines", "Built and tested.\n\nWaiting on you:\n1. Merge the PR.\n2. Rotate the key."),
+    ("a reminder that items still stand", "Done.\n\nThe four items waiting on you from my earlier message "
+                                          "still stand."),
+    ("a go-ahead line", "The plan is above.\n\nReply \"go\" once you are happy and I'll start it."),
+    ("a go-ahead line in curly quotes", "Plan ready.\n\nReply “go” to start, or tell me what to change."),
+    ("a go-ahead line in inline code", "Plan ready.\n\nReply `go` once you have read it and I'll start."),
+    ("a bare go-word", "Plan ready.\n\nOnce you have read it, say go and I will run the migration."),
+]
+for name, msg in QUIET:
+    check(f"quiet: {name}", H.asks_user(msg) is None)
+FIRE = [
+    ("a real question still fires", "I set up the cache.\n\nWhich database should the cache use?", "database"),
+    ("a question beside a to-do list", "Waiting on you:\n1. Merge the PR.\n2. Which region should it use?",
+     "region"),
+    ("a to-do list after a real question", "Which port do you want?\n\nWaiting on you: 1. Merge the PR.",
+     "port"),
+    ("a decision before a go-ahead line", "Should I drop the old table first? Reply \"go\" and I'll start.",
+     "old table"),
+    ("asking for a fact by reply is not a go-ahead", "Reply with the region and I'll write it.\n\n"
+                                                     "Tell me the bucket name too.", "bucket name"),
+    ("waiting on you to pick", "Two names fit.\n\nWaiting on you to pick one of them.", "pick"),
+]
+for name, msg, want in FIRE:
+    check(f"fire: {name}", want in (H.asks_user(msg) or ""))
+
+# without_agent_traffic ----------------------------------------------------------------------------
+HEAD = "3 results, query q1.\nQuoted text from past sessions."
+R1 = "[1] alpha-project · 2026-01-02\n    > Another Claude session sent a message: which region should it use"
+R2 = "[2] alpha-project · 2026-01-03\n    > the user said: the region is eu-west-2"
+R3 = "[3] alpha-project · 2026-01-04\n    > [Subagent hand-back] region done"
+mixed = H.without_agent_traffic("\n".join([HEAD, R1, R2, R3]))
+check("numbered output: agent results dropped, the user's kept with the header",
+      "eu-west-2" in mixed and "Another Claude" not in mixed and "hand-back" not in mixed
+      and mixed.startswith("3 results"))
+check("numbered output: every result agent traffic -> empty", H.without_agent_traffic("\n".join([HEAD, R1, R3])) == "")
+for marker in ("<cross-session-message from=\"x\">region", "Stop hook feedback: region",
+               "INTERJECTOR (predict-then-confirm, automatic): region", "<task-notification> region"):
+    check(f"dropped: {marker[:24]!r}", H.without_agent_traffic(f"[1] p\n    {marker}") == "")
+check("a result only mentioning the interjector in prose is kept",
+      H.without_agent_traffic("[1] p\n    the interjector (a plugin) asked about region") != "")
+check("unnumbered output is judged line by line",
+      H.without_agent_traffic("notes.md: region is eu-west-2\nlog: Stop hook feedback: region") ==
+      "notes.md: region is eu-west-2")
+check("a result number inside a snippet does not start a result",
+      H.without_agent_traffic("[1] p\n    > Stop hook feedback: see [2] p for region") == "")
+check("empty output stays empty", H.without_agent_traffic("") == "")
+
+# term_asked ----------------------------------------------------------------------------------------
+TERMS = [("What does QZX stand for?", "QZX"),
+         ("Quick one: what does blorp mean here?", "blorp"),
+         ("What does the ZRT flag mean?", "ZRT flag"),
+         ("What is Vandelor?", "Vandelor"),
+         ("What's qzx-sync?", "qzx-sync"),
+         ("Who is Dr. Ottoline?", None),
+         ("Who is Ottoline?", "Ottoline"),
+         ("What is \"tidewater mode\"?", "tidewater mode"),
+         ("What does that mean?", None),
+         ("What does your setup expect?", None),
+         ("What does the error mean?", None),
+         ("What is it?", None),
+         ("What is best?", None),
+         ("What is the best order for these?", None),
+         ("Which region should the bucket use?", None)]
+for q, want in TERMS:
+    check(f"term_asked({q!r}) -> {want!r}", H.term_asked(q) == want)
 
 # search ------------------------------------------------------------------------------------------
 d = tempfile.mkdtemp(prefix="ij-hist-")
@@ -115,8 +204,37 @@ with open(slow, "w", encoding="utf-8") as fh:
     fh.write("import time\ntime.sleep(30)\nprint('late')\n")
 os.environ["GNOMONKIT_HISTORY_SEARCH"] = json.dumps([sys.executable, slow])
 t0 = time.time()
-r = H.search("q")
-check("hanging source gives up within ~11 s and returns empty", r == "" and time.time() - t0 < 13)
+r = H.search_status("q")
+check("hanging source gives up within ~11 s and returns empty", r[0] == "" and time.time() - t0 < 13)
+check("a hanging source is a failure, not 'nothing found'", "timed out" in (r[1] or ""))
+
+# A failing source must be told apart from one that found nothing.
+def _source(name, body):
+    path = os.path.join(d, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.environ["GNOMONKIT_HISTORY_SEARCH"] = json.dumps([sys.executable, path])
+
+
+_source("ok.py", "print('match: region eu-west-2')\n")
+check("a working source: output and no failure", H.search_status("q") == ("match: region eu-west-2", None))
+_source("empty.py", "pass\n")
+check("a working source that found nothing: empty and no failure", H.search_status("q") == ("", None))
+_source("nomatch.py", "import sys\nsys.exit(1)\n")
+check("exit 1 with a silent stderr is grep's 'no match', not a failure", H.search_status("q") == ("", None))
+_source("broken.py", "import sys\nsys.stderr.write('index not found\\nmore detail\\n')\nsys.exit(1)\n")
+r = H.search_status("q")
+check("exit 1 with an error on stderr is a failure, with its first line",
+      r[0] == "" and r[1] == "exit 1: index not found")
+_source("crash.py", "import sys\nprint('partial')\nsys.exit(3)\n")
+r = H.search_status("q")
+check("any other non-zero exit is a failure, and its output is not used", r == ("", "exit 3"))
+check("search() still reads a failure as empty", H.search("q") == "")
+os.environ["GNOMONKIT_HISTORY_SEARCH"] = json.dumps([os.path.join(d, "no-such-search-tool")])
+r = H.search_status("q")
+check("a source that cannot start is a failure", r[0] == "" and "could not start" in (r[1] or ""))
+os.environ["GNOMONKIT_HISTORY_SEARCH"] = json.dumps(["C:/tools/search.cmd"])
+check("a refused .cmd source is no source, not a failure", H.search_status("q") == (None, None))
 
 os.environ["GNOMONKIT_HISTORY_SEARCH"] = json.dumps(["C:/tools/search.cmd"])
 check("#5 a .cmd/.bat search wrapper is refused", H.search("x\" & calc & \"") is None)

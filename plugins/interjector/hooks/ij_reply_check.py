@@ -39,6 +39,13 @@ NOTE = ("This reply reads as a report{why}, and this turn published no page. Loa
         "the turn as it is.")
 
 
+# A heading that lists steps only the user can take: those belong in the owner queue, not in the reply.
+_OWNER_STEPS = re.compile(r"^\s*(?:#+\s*|\*\*)?(?:owner steps|your steps|what you need to do|for you)\b", re.I | re.M)
+QUEUE_NOTE = (" The steps only the user can take do not belong in the reply as a list: file each with "
+              "`dispatch.py needs-owner --title \"...\" --command \"...\"` (core:work-items has the details), so "
+              "they show in one queue in `dispatch.py list` and `dispatch.py board`, and name the item in the reply.")
+
+
 def _lines(text: str) -> int:
     return sum(1 for line in text.splitlines() if line.strip())
 
@@ -86,4 +93,4 @@ def check(sid: str, prompt_id: str, reply: str) -> str | None:
         return None
     if any(_PAGE_TOOL.match(t) for t in turn_tools(sid, prompt_id)):
         return None
-    return LABEL + NOTE.format(why=why)
+    return LABEL + NOTE.format(why=why) + (QUEUE_NOTE if _OWNER_STEPS.search(_FENCE.sub("", reply)) else "")

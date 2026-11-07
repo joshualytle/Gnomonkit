@@ -56,7 +56,10 @@ elif "--bg" in args:
     new = read("on_bg.json", None)               # how the started session shows up in the list
     if new:
         write("agents.json", read("agents.json", []) + [new])
-    sys.stdout.write("bg42\n")
+    # A resume continues under the same id unless the started session is given (on_bg.json): then it is a
+    # copy under a new id, which Claude Code may also do.
+    resumed = args[args.index("--resume") + 1] if "--resume" in args and not new else None
+    sys.stdout.write((resumed or "bg42") + "\n")
 elif args[:1] == ["stop"]:
     sys.stdout.write("stopped\n")
 elif args[:1] == ["-p"]:
@@ -179,6 +182,7 @@ def env(tmp_path, monkeypatch):
         # A test that wants the stop-when-idle watcher sets "any"; one that wants a tab sets vscode(env).
         "GNOMONKIT_DISPATCH_PRIMARY_CLIENT": "terminal",
         "GNOMONKIT_CODE_CMD": "[]",
+        "GNOMONKIT_OWNER_QUEUE": "off",       # the owner-queue lookup asks GitHub: tested in test_owner_queue.py
     }
     for k, v in values.items():
         monkeypatch.setenv(k, v)           # the same for in-process calls (board, watch, roles)
@@ -446,6 +450,25 @@ def test_a_stopped_session_holding_the_name_is_resumed_not_duplicated(env):
     assert r["role"] == "sub" and r["sessionId"] == sid(7) and r["resumed"]
 
 
+def test_a_resume_by_name_follows_the_new_session_id(env):
+    # `claude --bg --resume` runs the conversation as a new background job, under a new id and session id.
+    env["roles"]({"bg07": rec("sub", env["demo"].resolve(), "sub:demo-repo/review", stopped="2026-01-01T02:00:00Z",
+                              stopped_by="stop", sessionId=sid(7))})
+    env["agents"]([stopped(7, "sub:demo-repo/review", env["demo"])])
+    env["put"]("on_bg.json", bg(42, "sub:demo-repo/review", env["demo"], id="bg42"))
+    rc, out, err = env["run"]("spawn", "demo-repo", "--task", "review", "--prompt", "Look again.")
+    assert rc == 0, err
+    [call] = spawned(env)
+    assert call[:3] == ["--bg", "--resume", sid(7)]
+    store = env["roles"]()
+    assert "bg07" not in store                                         # the record moved, not copied
+    r = store["bg42"]
+    assert r["sessionId"] == sid(42) and r["resumed_from"] == sid(7) and r["resumed"] and r["role"] == "sub"
+    rc, _, err = env["run"]("stop", "bg42")                            # stop reaches the session that runs
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg42"]]
+
+
 def test_a_running_session_holding_the_name_is_refused_unless_replace(env):
     env["agents"]([bg(7, "sub:demo-repo/review", env["demo"])])
     transcript = env["chat"](7, env["demo"], user("synthetic"), reply("synthetic reply"))
@@ -645,7 +668,16 @@ def test_no_watcher_when_the_primary_client_is_a_terminal(env):
     assert rc == 0, err
     plan = json.loads(out)
     assert plan["role"] == "primary" and "watch" not in plan
+    # The agent-view mode: Remote Control whatever remoteControlAtStartup says, and pinned.
+    assert plan["remote_control"] is True and plan["pinned"] is True
     rc, out, _ = env["run"]("spawn", "other-repo", "--role", "primary", "--task", "release")
+    assert "keeps running with Remote Control" in out and "claude attach" in out
+
+
+def test_without_remote_control_traffic_a_terminal_primary_says_how_to_attach(env):
+    rc, out, _ = env["run"]("spawn", "other-repo", "--role", "primary", "--task", "release",
+                            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    assert rc == 0
     assert "primary_client is terminal" in out and "claude attach" in out
 
 
@@ -843,7 +875,7 @@ def test_the_client_flag_picks_a_tab_or_the_background_for_one_call(env):
     dry = ("spawn", "demo-repo", "--role", "primary", "--task", "release", "--dry-run")
     rc, out, err = env["run"](*dry, **v)
     assert rc == 0, err
-    assert "primary_client is terminal" in out and "VS Code tab" not in out
+    assert "keeps running with Remote Control" in out and "--remote-control" in out
     rc, out, err = env["run"](*dry, "--client", "vscode", **v)
     assert rc == 0, err
     assert "open a VS Code tab in the demo-repo window" in out and "background sessions" not in out
@@ -868,7 +900,9 @@ def test_a_primary_brief_keeps_it_in_the_project_and_its_first_turn_short(env):
     assert "EnterWorktree" in running and "End your first turn" not in running
     tab = brief("--role", "primary", "--client", "vscode", **vscode(env))
     assert "EnterWorktree" in tab and "This session belongs in" in tab and "End your first turn" not in tab
-    assert "EnterWorktree" not in brief()                            # a sub works where its brief says
+    sub = brief()                     # the guard refuses EnterWorktree in a sub too, so its brief says so up front
+    assert "Don't run EnterWorktree" in sub and "git worktree add" in sub
+    assert "You are the primary session" not in sub and "End your first turn" not in sub
 
 
 # ---- a primary left running with Remote Control --------------------------------------------------
@@ -888,7 +922,7 @@ def test_a_primary_with_remote_control_is_left_running_and_its_routes_named(env)
     plan = json.loads(out)
     assert plan["remote_control"] and "watch" not in plan          # no watcher parks it: the phone needs it running
     [call] = spawned(env)
-    assert call[call.index("--remote-control") + 1] == "demo-repo:release"
+    assert call[call.index("--remote-control") + 1] == "★ demo-repo"     # the phone title leads with the role
     assert "parked once that turn ends" not in plan["brief_text"] if "brief_text" in plan else True
     time.sleep(0.5)
     assert stops(env) == []
@@ -897,6 +931,7 @@ def test_a_primary_with_remote_control_is_left_running_and_its_routes_named(env)
                             GNOMONKIT_DISPATCH_PRIMARY_CLIENT="any")
     assert "keeps running with Remote Control" in out and "claude.ai/code" in out and "claude attach" in out
     assert "not from a VS Code tab" in out
+    assert "integrated terminal" in out and "keeps running and the phone keeps it" in out
 
 
 def test_a_running_primary_brief_says_where_the_user_reaches_it(env):

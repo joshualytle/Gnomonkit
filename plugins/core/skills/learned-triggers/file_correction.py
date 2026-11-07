@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a user correction as a GitHub issue in the user's PRIVATE corrections repo.
+"""Record a user correction as an issue in the user's PRIVATE corrections repo (GitHub or Azure DevOps).
 
     python file_correction.py list                               open issues, most repeated first
     python file_correction.py new --title T --body-file F        open an issue for a new missed trigger
@@ -7,7 +7,10 @@
 
 The repo comes from --repo, the core plugin's corrections_repo option
 (CLAUDE_PLUGIN_OPTION_CORRECTIONS_REPO), GNOMONKIT_CORRECTIONS_REPO, or the personal profile's
-corrections.repo (`gnomonkit profile set corrections.repo=owner/name`). Every command checks the repo
+corrections.repo (`gnomonkit profile set corrections.repo=owner/name`). An Azure DevOps project, written
+dev.azure.com/<org>/<project>, works in place of a GitHub repo: the same four commands, one work item per
+missed trigger tagged learned-trigger, one comment per repeat, over REST with the token git already holds
+for dev.azure.com (the Work Items "Read & write" scope). Every command checks the repo
 is private first and refuses otherwise: a correction quotes the user. Bodies are read from a file
 (no shell quoting) and common secrets are redacted before anything is sent.
 """
@@ -37,6 +40,26 @@ _SECRETS = [
 
 class Refused(Exception):
     pass
+
+
+def _ado():
+    """The Azure DevOps client (core's gnomonkit_cmds/_ado.py), imported only when a project asks for it."""
+    try:
+        core = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if core not in sys.path:
+            sys.path.append(core)
+        from gnomonkit_cmds import _ado
+        return _ado
+    except ImportError:
+        raise Refused("the Azure DevOps client (gnomonkit_cmds/_ado.py) is missing from this plugin") from None
+
+
+def _ado_call(fn, *args):
+    mod = _ado()
+    try:
+        return fn(mod, *args)
+    except mod.AdoError as e:
+        raise Refused(str(e)) from None
 
 
 def redact(text: str) -> str:
@@ -85,13 +108,26 @@ def repo_name(cli: str | None) -> str:
     if not repo:
         raise Refused("no corrections repo: set the core plugin's corrections_repo option, "
                       "GNOMONKIT_CORRECTIONS_REPO or the profile's corrections.repo "
-                      "(gnomonkit profile set corrections.repo=owner/name) to a PRIVATE owner/name repo")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise Refused(f"corrections_repo must look like owner/name, got {repo!r}")
-    return repo
+                      "(gnomonkit profile set corrections.repo=owner/name) to a PRIVATE owner/name repo "
+                      "or a dev.azure.com/org/project Azure DevOps project")
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return repo
+    if _ado().is_ado(repo):
+        return _ado().canonical(repo)
+    raise Refused(f"corrections_repo must look like owner/name or dev.azure.com/org/project, got {repo!r}")
+
+
+def is_ado(repo: str) -> bool:
+    return repo.lower().startswith("dev.azure.com/")
 
 
 def require_private(repo: str) -> None:
+    if is_ado(repo):
+        vis = _ado_call(lambda m: m.Project(repo).visibility())
+        if vis != "private":
+            raise Refused(f"{repo} is not private (its visibility is {vis or 'unknown'}); corrections quote the "
+                          "user, so they only go to a private project")
+        return
     info = json.loads(gh("repo", "view", repo, "--json", "isPrivate,nameWithOwner") or "{}")
     if info.get("isPrivate") is not True:
         raise Refused(f"{repo} is not private; corrections quote the user, so they only go to a private repo")
@@ -113,8 +149,13 @@ def _send_body(body: str) -> str:
 
 
 def cmd_list(repo: str) -> None:
-    issues = json.loads(gh("issue", "list", "-R", repo, "--label", LABEL, "--state", "open",
-                           "--limit", "100", "--json", "number,title,comments,url") or "[]")
+    if is_ado(repo):
+        items = _ado_call(lambda m: m.tagged(repo, LABEL, "open", limit=100))
+        issues = [{"number": i["number"], "title": i["title"], "comments": [{}] * int(i.get("commentCount") or 0)}
+                  for i in items]
+    else:
+        issues = json.loads(gh("issue", "list", "-R", repo, "--label", LABEL, "--state", "open",
+                               "--limit", "100", "--json", "number,title,comments,url") or "[]")
     issues.sort(key=lambda i: len(i.get("comments") or []), reverse=True)
     if not issues:
         print(f"no open {LABEL} issues in {repo}")
@@ -128,6 +169,9 @@ def cmd_new(repo: str, title: str, body_file: str) -> None:
     title = redact(title).strip()[:120]
     if not title:
         raise Refused("the title is empty")
+    if is_ado(repo):
+        print(_ado_call(lambda m: m.create(repo, title, body, [LABEL])))
+        return
     try:
         gh("label", "create", LABEL, "-R", repo, "--color", "0f766e",
            "--description", "A correction that should have been a trigger")
@@ -140,10 +184,18 @@ def cmd_new(repo: str, title: str, body_file: str) -> None:
         os.unlink(path)
 
 
+def m_url(repo: str, number: str) -> str:
+    return _ado_call(lambda m: m.item_url(repo, number))
+
+
 def cmd_repeat(repo: str, number: str, body_file: str) -> None:
     if not re.fullmatch(r"[1-9][0-9]{0,6}", number):
         raise Refused(f"issue number must be a plain number, got {number!r}")
     body = read_body(body_file)
+    if is_ado(repo):
+        _ado_call(lambda m: m.Project(repo).comment(int(number), body))
+        print(m_url(repo, number))
+        return
     path = _send_body(body)
     try:
         print(gh("issue", "comment", number, "-R", repo, "--body-file", path).strip())

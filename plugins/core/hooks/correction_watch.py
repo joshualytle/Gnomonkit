@@ -88,6 +88,7 @@ _PATTERNS = [
     r"\bdid you not\b",
 ]
 _RX = re.compile("|".join(_PATTERNS), re.I)
+_ADO = re.compile(r"(?:https?://)?(?:[^/@\s]+@)?dev\.azure\.com/[^/\s]+/[^/\s]+", re.I)
 
 
 def is_correction(prompt: str) -> bool:
@@ -118,10 +119,12 @@ def note(repo: str) -> str:
     head = ("GNOMONKIT: the user's last message reads like a correction. Address it first. Then, if it "
             "corrects something you should have done without being told, use the learned-triggers skill: ")
     if repo:
-        return head + (f"record it against {repo} (comment on the matching open issue, or open one). "
+        where = f"{repo} (an Azure DevOps project)" if _ADO.match(repo) else repo
+        return head + (f"record it against {where} (comment on the matching open issue, or open one). "
                        "If it was a one-off preference rather than a missed trigger, record nothing.")
     return head + ("no corrections repo is set, so say once, briefly, that setting one (a PRIVATE repo, as "
-                   "the profile's corrections.repo or the core plugin's corrections_repo option) would track "
+                   "a GitHub owner/name or a dev.azure.com/org/project Azure DevOps project, as the profile's "
+                   "corrections.repo or the core plugin's corrections_repo option) would track "
                    "repeats like this one.")
 
 

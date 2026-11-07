@@ -27,6 +27,43 @@ def test_the_committed_readmes_match_latest_json():
     assert published.stale(published.load()) == []
 
 
+def test_the_committed_second_model_table_matches_second_json():
+    second = published.load_second()
+    if second is not None:
+        assert published.stale(second, second=True) == []
+
+
+def test_full_model_ids_read_as_names():
+    assert published._model({"model": "claude-opus-4-5"}) == "Opus 4.5"
+    assert published._model({"model": "sonnet"}) == "Sonnet"
+
+
+def test_publish_second_leaves_the_first_round_and_the_project_readme_alone(tmp_path, monkeypatch):
+    start_m, end_m = published._marks("main")
+    start_b, end_b = published._marks("latest")
+    start_s, end_s = published._marks("second")
+    main_r, bench_r = tmp_path / "README.md", tmp_path / "bench-README.md"
+    main_r.write_text(f"# x\n{start_m}\nfirst\n{end_m}\n", encoding="utf-8")
+    bench_r.write_text(f"# y\n{start_b}\nfirst\n{end_b}\n{start_s}\nstale\n{end_s}\n", encoding="utf-8")
+    monkeypatch.setattr(published, "MAIN_README", main_r)
+    monkeypatch.setattr(published, "BENCH_README", bench_r)
+    monkeypatch.setattr(published, "LATEST", tmp_path / "latest.json")
+    monkeypatch.setattr(published, "SECOND", tmp_path / "second.json")
+    import json
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(dict(RESULTS, model="claude-opus-4-5")), encoding="utf-8")
+
+    assert main(["publish", "--second", str(results)]) == 0
+    assert not (tmp_path / "latest.json").exists()
+    assert main_r.read_text(encoding="utf-8") == f"# x\n{start_m}\nfirst\n{end_m}\n"
+    text = bench_r.read_text(encoding="utf-8")
+    assert f"{start_b}\nfirst\n{end_b}" in text and "Opus 4.5, March 2026" in text and "stale" not in text
+    s = published.load_second()
+    assert published.stale(s, second=True) == []
+    bench_r.write_text(text.replace("0/2", "2/2"), encoding="utf-8")
+    assert published.stale(s, second=True) == [bench_r]
+
+
 def test_summary_counts_positive_runs_and_skips_errors():
     s = published.summary(RESULTS, "2026-03-04")
     assert s["round"] == "2026-03-04" and s["reps"] == 2 and s["mode"] == "container"
@@ -63,6 +100,7 @@ def test_publish_writes_latest_and_both_readmes(tmp_path, monkeypatch):
     monkeypatch.setattr(published, "MAIN_README", main_r)
     monkeypatch.setattr(published, "BENCH_README", bench_r)
     monkeypatch.setattr(published, "LATEST", latest)
+    monkeypatch.setattr(published, "SECOND", tmp_path / "second.json")  # none published here
     results = tmp_path / "results.json"
     import json
     results.write_text(json.dumps(RESULTS), encoding="utf-8")

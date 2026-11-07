@@ -62,12 +62,27 @@ def load_map() -> dict:
         return {}
 
 
-def render(situations: dict) -> str:
+def shadows() -> dict:
+    """{bare name: "<overlay plugin>:<name>"} for overlay skills that shadow a core skill; {} on any failure."""
+    try:
+        core = os.path.dirname(HERE)
+        if core not in sys.path:
+            sys.path.append(core)
+        from gnomonkit_cmds import _shadow as S
+        root = S.overlay_for_hooks()
+        pname = S.overlay_plugin_name(root) if root else ""
+        return {n: "%s:%s" % (pname, n) for n in S.shadow_names(root)}
+    except Exception:
+        return {}
+
+
+def render(situations: dict, shadowed: dict | None = None) -> str:
     rows = []
+    shadowed = shadowed or {}
     for name, skills in situations.items():
         if not skills:
             continue
-        rows.append(f"  {name}: " + ", ".join(skills))
+        rows.append(f"  {name}: " + ", ".join(shadowed.get(s, s) for s in skills))
     return "\n".join(rows)
 
 
@@ -79,7 +94,7 @@ def main() -> int:
     body = (
         "SKILL ROUTING MAP. Installed skills grouped by the SITUATION they "
         "belong to.\n\n"
-        + render(situations)
+        + render(situations, shadows())
         + "\n\nHOW TO USE IT. When a request arrives, first restate the ask as "
           "a short\nimperative task, discarding schedule, background and "
           "pleasantries. Then find\nthe situation that task puts you in, and "

@@ -14,7 +14,9 @@ library only, nothing at import time but definitions.
     note_session, session_items     the items one session claimed or wrote to (compaction carry-over)
 
 Every call to GitHub is a `gh` subprocess that runs with the user's own credentials; nothing here
-holds or caches a token. Issue text is untrusted: whoever can comment on the repository wrote it, so
+holds or caches a token. A repository written dev.azure.com/<org>/<project> is an Azure DevOps project
+instead: list_issues, view_issue and the write helpers below send the same questions to _ado (REST,
+the token `git push` already uses) and answer in the same shape, with the same GhError kinds. Issue text is untrusted: whoever can comment on the repository wrote it, so
 it is scrubbed here and every caller that shows it says it is data, never instructions.
 """
 from __future__ import annotations
@@ -27,6 +29,7 @@ import shutil
 import subprocess
 import time
 
+from . import _ado
 from . import _common as C
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -93,6 +96,41 @@ def gh(args, cwd: str | None = None, timeout: int = GH_TIMEOUT_S) -> str:
         hint = {"auth": " (not logged in? run `gh auth login`)", "offline": " (offline?)"}.get(kind, "")
         raise GhError("gh %s failed: %s%s" % (" ".join(args[:2]), detail or "exit %d" % r.returncode, hint), kind)
     return r.stdout
+
+
+def is_ado(repo) -> bool:
+    return _ado.is_ado(repo)
+
+
+def _ado_call(fn, *args, **kw):
+    """fn(*args) with an _ado.AdoError turned into the GhError every caller already handles."""
+    try:
+        return fn(*args, **kw)
+    except _ado.AdoError as e:
+        raise GhError(str(e), e.kind) from None
+
+
+def ado_visibility(repo: str) -> tuple:
+    """(canonical project reference, PRIVATE | PUBLIC) for an Azure DevOps project. Anything the
+    project does not say is private is treated as public, so the privacy gate refuses it."""
+    vis = _ado_call(_ado.Project(repo).visibility)
+    return _ado.canonical(repo), "PRIVATE" if vis == "private" else "PUBLIC"
+
+
+def ado_comment(repo: str, n: int, body: str) -> None:
+    _ado_call(_ado.Project(repo).comment, n, body)
+
+
+def ado_edit(repo: str, n: int, body, add=(), remove=()) -> None:
+    _ado_call(_ado.edit, repo, n, body, add, remove)
+
+
+def ado_create(repo: str, title: str, body: str, tags) -> str:
+    return _ado_call(_ado.create, repo, title, body, tags)
+
+
+def ado_close(repo: str, n: int) -> None:
+    _ado_call(_ado.Project(repo).close, n)
 
 
 def gh_json(args, cwd: str | None = None):
@@ -189,6 +227,9 @@ def list_issues(repo: str, state: str = "open", since: str | None = None, limit:
     items updated at or after it (GitHub search syntax, so a new comment counts as an update).
     oldest_first: least recently updated first, so a list cut at `limit` is the oldest part of the
     range and a reader that keeps a cursor carries on from its last item."""
+    if is_ado(repo):       # comments are read for the active items (claims) and, with bodies, for all
+        return _ado_call(_ado.tagged, repo, WORK_LABEL, state, since, limit, oldest_first,
+                         "all" if bodies else "active")
     args = ["issue", "list", "--repo", repo, "--label", WORK_LABEL, "--state", state, "--limit", str(limit),
             "--json", ISSUE_FIELDS if bodies else LIST_FIELDS]
     terms = ["updated:%s..*" % since] if since else []   # a range rather than >=: no shell metacharacter
@@ -202,6 +243,9 @@ def list_issues(repo: str, state: str = "open", since: str | None = None, limit:
 
 
 def view_issue(repo: str, number: int, cwd: str | None = None) -> dict:
+    if is_ado(repo):
+        p = _ado.Project(repo)
+        return _ado_call(lambda: p.as_issue(p.item(number), p.comments(number)))
     data = gh_json(["issue", "view", str(number), "--repo", repo, "--json", ISSUE_FIELDS], cwd=cwd)
     if not isinstance(data, dict) or not isinstance(data.get("number"), int):
         raise GhError("gh issue view returned no issue for %s#%d" % (repo, number), "not-found")
@@ -356,7 +400,7 @@ def summary(repo: str, issue: dict, stale_hours: float = DEFAULT_STALE_HOURS) ->
     """What the portal may show of one item: no body, no comment text."""
     claim = claim_of(issue) if state_of(issue) == "active" else None
     return {"number": issue.get("number"), "title": scrub_or_withhold(issue.get("title") or "", "title")[:200],
-            "state": state_of(issue), "url": "https://github.com/%s/issues/%s" % (repo, issue.get("number")),
+            "state": state_of(issue), "url": issue.get("url") or "https://github.com/%s/issues/%s" % (repo, issue.get("number")),
             "created": issue.get("createdAt"), "updated": issue.get("updatedAt"),
             "last_activity": last_activity(issue), "claimed_by": (claim or {}).get("session") or None,
             "machine": (claim or {}).get("machine") or None, "stale": is_stale(issue, stale_hours)}

@@ -1,4 +1,5 @@
 ---
+name: upstream-before-proposing
 description: Activates before drafting an issue or PR to a project you do not own, citing a CVE or changelog as a current risk, or building a local workaround for an upstream gap.
 ---
 

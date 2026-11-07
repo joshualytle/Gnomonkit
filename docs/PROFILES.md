@@ -112,13 +112,53 @@ MemPalace counts as *installed* when a `mempalace` executable is on PATH, and as
 Code has an MCP server whose name or command line contains "mempalace": in `.claude.json`
 (`CLAUDE_CONFIG_DIR`, else `~/.claude.json`; the top level and every project), in a `.mcp.json` in
 the folder or at its repository root, or from an installed plugin. Hooks are not looked at. The
-answer is kept for an hour in `~/.gnomonkit/memory-backend.json`.
+answer is kept for an hour in `~/.gnomonkit/memory-backend.json` (changing `memory.backends` makes
+it look again).
 
-With MemPalace installed or set up, Gnomonkit's own history index and lessons stay off unless you
+**Another memory tool** takes the same slot once you name it: `memory.backends` lists words that
+mark an MCP server as a memory backend, matched like "mempalace" against the server's name, command,
+arguments and URL in any case. For a server registered as `notes-memory`:
+
+```text
+gnomonkit profile set memory.backends=notes-memory
+```
+
+With MemPalace or a named tool installed or set up, Gnomonkit's own history index and lessons stay off unless you
 turn them on: `memory.history` and `memory.lessons` default to `auto`, which is off on such a
 machine and on anywhere else, whatever its kind. `on` or `off` in the profile, or
 `GNOMONKIT_HISTORY` / `GNOMONKIT_LESSONS` in the environment, overrides it
 ([HISTORY.md](HISTORY.md#on-off-or-auto)).
+
+## A project's own tooling
+
+Your profile says how you work; a project says what it works with. A project commits a `tooling`
+table in `.claude/gnomonkit-skills.json` (the file that already holds its skill overrides, found by
+walking up from the working folder to the repository root), and the skills follow it instead of
+their generic GitHub steps:
+
+```json
+{"tooling": {"work_items": "an external tracker; read one with `tracker show N`",
+             "pull_requests": "`make pr`", "commits": "type(scope): subject"}}
+```
+
+Session start lists every entry under PROJECT TOOLING; the skill router adds the entries that bear on
+a skill to that skill's suggestion. Each value is one line of text (a command, a convention, or a
+pointer to a doc), up to 300 characters; at most 20 keys are read, and a key outside the table below
+is still shown at session start. A missing or malformed file declares nothing.
+
+| Key | What it declares | Skills that defer to it |
+|---|---|---|
+| `work_items` | where the project's work items live and how to read and update them | work-items, session-close |
+| `pull_requests` | the command or route that opens and merges a pull request | ship-through-prs, merge-guidance, stacked-pr-conflicts |
+| `commits` | the commit message convention | ship-through-prs, diff-review |
+| `branches` | the branch naming scheme | ship-through-prs |
+| `worktrees` | the command that makes a worktree | folder-placement, local-cleanup |
+| `scratch` | the project's own scratch area | folder-placement |
+| `package_manager` | the package manager (and how its version is pinned) | package-manager-pinning, update-discipline |
+| `tests` | the test command | verify-before-asserting, agent-shell-traps |
+| `ci` | the CI system and how to read its results | preemptive-env-audit, ship-through-prs |
+| `memory` | the project's memory or history tool | history-recall |
+| `contributors` | whether every contributor loads the plugin; when not, local copies of central rules stay authoritative | central-rules-sync, claude-project-format |
 
 ## Cloud and web sessions
 
@@ -127,7 +167,7 @@ machine file. First-run setup is never offered there.
 
 ## Other agents (Codex, Gemini CLI, Cursor…)
 
-They have no session-start hooks, so for now the profile reaches only Claude Code.
+Several now have hooks of their own ([OTHER-AGENTS.md](OTHER-AGENTS.md)), but the profile is not ported, so for now it reaches only Claude Code.
 
 ## Settings
 
@@ -154,6 +194,7 @@ The default set is what first-run setup asks, in one message; advanced is offere
 | `communication.explanation_level` | advanced | brief, standard, teach | standard |
 | `working.subagents` | advanced | sparing, normal, liberal | normal |
 | `dispatch.primary_client` | advanced | any, terminal, vscode | any |
+| `dispatch.cleanup` | advanced | off, safe, ask: what happens to what a finished sub leaves behind (its worktree, branch, scratch folders, the interjector's notes). off only reports it; safe removes what is clean and merged by itself (folders to the holding area, restorable) and hands unfinished work to the project's primary; ask lists it for you to approve. `dispatch.py close` and `sweep --apply` act whatever it says ([session cleanup](../plugins/interjector/README.md#session-cleanup)) | off |
 | `orchestrator.model` | advanced | a model name; empty uses Haiku for claude and api, and is required for ollama | empty |
 | `plan.label` | advanced | text, up to 60 characters (subscription file) | not set |
 | `plan.monthly_usd` | advanced | a number (subscription file) | not set |
@@ -165,30 +206,42 @@ The default set is what first-run setup asks, in one message; advanced is offere
 | `paths.scratch_root` | advanced | a folder, not a drive root | `~/.gnomonkit/scratch` |
 | `alerts.destination` | advanced | slack, email, none | not set |
 | `alerts.issues_only` | advanced | true, false | false |
-| `corrections.repo` | advanced | a PRIVATE GitHub repo, `owner/name` | not set |
+| `corrections.repo` | advanced | a PRIVATE GitHub repo, `owner/name`, or an Azure DevOps project, `dev.azure.com/org/project` | not set |
 | `memory.history` | advanced | auto, on, off: Gnomonkit's own history index (the session-start refresh and `history index`); auto is off when MemPalace is set up here and on otherwise ([HISTORY.md](HISTORY.md#on-off-or-auto)); `GNOMONKIT_HISTORY` overrides it | auto |
+| `memory.backends` | advanced | words that mark an MCP server as another memory tool, so `auto` turns Gnomonkit's own history index and lessons off where it is set up, as for MemPalace ([the memory backend](#the-memory-backend)) | none |
 | `memory.exclude_projects` | advanced | a list of project names or folders the history index never reads ([HISTORY.md](HISTORY.md)) | none |
 | `memory.history_keep_days` | advanced | whole number of days the history index keeps; older rows go at each index run, 0 keeps them all ([HISTORY.md](HISTORY.md#how-much-it-keeps)) | 365 |
 | `memory.history_max_mb` | advanced | whole number of MB the history index may hold; past it the oldest days go, 0 is no cap ([HISTORY.md](HISTORY.md#how-much-it-keeps)) | 1024 |
-| `work.repo` | advanced | a PRIVATE GitHub repo, `owner/name`, for work items that cross projects | not set |
+| `work.repo` | advanced | a PRIVATE GitHub repo, `owner/name`, or an Azure DevOps project, `dev.azure.com/org/project`, for work items that cross projects | not set |
+| `ado.work_item_type` | advanced | the Azure DevOps work item type to file; by default one the project has (Issue, Task, User Story, ...) | not set |
+| `ado.closed_state` | advanced | the Azure DevOps state that means done; by default the project's first Completed state | not set |
 | `work.allow_public` | advanced | a list of public repos (`owner/name`) where work items may still be kept | none |
+| `projects.reference_repo` | advanced | a GitHub repo, `owner/name`, that `gnomonkit project new` copies from ([PROJECTS.md](PROJECTS.md)) | not set |
+| `projects.root` | advanced | a folder (not a drive root) where project clones live | not set |
+| `projects.repos` | advanced | a list of repos (`owner/name`) that `gnomonkit project sync --all` keeps cloned | none |
 | `work.stale_hours` | advanced | hours with no comment before a claimed work item shows as stale | 24 |
+| `work.approval_watch` | advanced | on, remind, off: when a prompt approves, defers or picks from a numbered decision, a one-line reminder to file or update its work item in that turn; `on` also checks once, before a turn that deferred something ends, that an item was filed or named; `GNOMONKIT_APPROVAL_WATCH` overrides it | on |
+| `work.approval_phrases` | advanced | a list of your own approval phrases, matched case-insensitively at the start of a clause, on top of the built-in ones | none |
+| `work.deferral_phrases` | advanced | a list of your own deferral phrases, matched the same way | none |
 | `acknowledged.disclaimer` | recorded by setup | the disclaimer version you acknowledged | not set |
 
 The interjector's session-dispatch also reads a `[dispatch]` table from this file: `auto_stop`
 (true, false; default true), `stop_timeout_minutes` (a number above 0, at most 1440; default 15) and
 `primary_client` (`"any"`, `"terminal"`, `"vscode"`; default `"any"`), `tab_seconds` (how long a VS Code
 tab primary's own process is waited for after the link, 0 to 300; default 20), and `primary_model`,
-`primary_effort`, `sub_model`, `sub_effort` (defaults `""`, `"medium"`, `"sonnet"`, `"medium"`). See
+`primary_effort`, `sub_model`, `sub_effort` (defaults `""`, `"medium"`, `"sonnet"`, `"medium"`),
+`cleanup` (`"off"`, `"safe"`, `"ask"`; default `"off"`), `cleanup_threshold` (how many SAFE leftovers it
+takes before a session start says "N leftovers: run dispatch sweep", at most once a day; default 3) and
+`worktrees_root` (a folder `sweep` also searches for worktrees; default the projects root). See
 [session roles](../plugins/interjector/README.md#roles-one-primary-per-project-subs-that-stop-when-finished).
-`profile set` manages `dispatch.primary_client`; add the rest of the table by hand (`profile set` keeps
+`profile set` manages `dispatch.primary_client` and `dispatch.cleanup`; add the rest of the table by hand (`profile set` keeps
 keys it doesn't know). A `GNOMONKIT_DISPATCH_*` variable of the same name wins over the file.
 
 Which `primary_client` to pick depends on where you are when you reply:
 
 | `primary_client` | On the desk | On the phone |
 |---|---|---|
-| `terminal` | its claude.ai/code link, or `claude attach <id>` in a terminal; not the VS Code session list (a second process on the conversation exits at once and loses your message) | always, while it runs |
+| `terminal` | its claude.ai/code link, or `claude attach <id>` in a terminal (in VS Code, the integrated terminal); not the VS Code session list (a second process on the conversation exits at once and loses your message) | always, while it runs |
 | `vscode` | the VS Code tab | only while VS Code has the tab open and running |
 | `any` | a tab where the `code` command is found, else as `terminal` | as the one it resolved to |
 
@@ -207,8 +260,7 @@ a `GNOMONKIT_NAMING_PRIMARY`, `_SUB` or `_PREFIX` variable wins over the file.
 Each project's share of your weekly usage is not in this file: an agent can edit the profile, and raising
 its own project's share would lift its own limit. It lives in `~/.gnomonkit/usage-allocation.toml`
 (`GNOMONKIT_HOME` moves it), which only `gnomonkit usage` writes, in a terminal, and which the core guard
-hook keeps agents from editing. The design is in
-[docs/specs/2026-10-29-usage-allocation-design.md](specs/2026-10-29-usage-allocation-design.md).
+hook keeps agents from editing.
 
 | Key | Set with | Choices | Default |
 |---|---|---|---|

@@ -23,7 +23,8 @@ BUDGET_COMMENTS = 3
 BUDGET_WINDOW_S = 600
 LABELS = {"user": "INTERJECTOR (from the user, sent while you work): ",
           "watcher": "INTERJECTOR (from the watcher, not the user): ",
-          "orchestrator": "INTERJECTOR (from the orchestrator, automatic, not the user): "}
+          "orchestrator": "INTERJECTOR (from the orchestrator, automatic, not the user): ",
+          "predict": "INTERJECTOR (predict-then-confirm, automatic): "}
 
 
 def home() -> Path:

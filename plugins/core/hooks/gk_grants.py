@@ -47,6 +47,7 @@ Standard library only, no work at import time.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -229,9 +230,30 @@ def requester_dir(entries=None) -> str:
     return find_requester(entries)[0] or os.getcwd()
 
 
+CLAUDE_MISSING = "the claude command was not found on PATH or in VS Code's extensions folder"
+
+
+def vscode_claude():
+    """The newest Claude Code VS Code extension's own CLI binary, or None. With only the extension installed
+    there is no `claude` on PATH, but the extension ships one under resources/native-binary."""
+    roots = [os.environ.get("VSCODE_EXTENSIONS", "")]
+    roots += [os.path.join(os.path.expanduser("~"), d, "extensions")
+              for d in (".vscode", ".vscode-insiders", ".vscode-server")]
+    found = []
+    for root in filter(None, roots):
+        for ext in glob.glob(os.path.join(root, "anthropic.claude-code-*")):
+            m = re.match(r"anthropic\.claude-code-(\d+(?:\.\d+)*)", os.path.basename(ext))
+            for name in ("claude.exe", "claude"):
+                exe = os.path.join(ext, "resources", "native-binary", name)
+                if m and os.path.isfile(exe) and os.access(exe, os.X_OK):
+                    found.append((tuple(int(n) for n in m.group(1).split(".")), exe))
+                    break
+    return max(found)[1] if found else None
+
+
 def claude_command():
     """The claude CLI as a command list: GNOMONKIT_CLAUDE_CMD (a JSON list, for tests and odd installs), else
-    `claude` on PATH. None when there is none."""
+    `claude` on PATH, else the VS Code extension's binary. None when there is none."""
     raw = os.environ.get("GNOMONKIT_CLAUDE_CMD")
     if raw:
         try:
@@ -239,7 +261,7 @@ def claude_command():
         except ValueError:
             return None
         return [str(c) for c in cmd] if isinstance(cmd, list) and cmd else None
-    exe = shutil.which("claude")
+    exe = shutil.which("claude") or vscode_claude()
     return [exe] if exe else None
 
 
@@ -707,11 +729,43 @@ def core_script() -> str | None:
     return None
 
 
+LAUNCHER_FILES = ("gnomonkit", "gnomonkit.cmd", "gnomonkit_launch.py")   # what `install-launcher` writes
+
+
+def launcher_on_path() -> bool:
+    """True when `install-launcher` has written its launcher to $GNOMONKIT_HOME/bin and that folder is on
+    PATH. The launcher finds core's current install folder each time it runs, so `gnomonkit ...` keeps
+    working after core updates; `python "<core>/gnomonkit.py"` names one version's folder."""
+    folder = os.path.join(gnomonkit_home(), "bin")
+    if not all(os.path.isfile(os.path.join(folder, n)) for n in LAUNCHER_FILES):
+        return False
+    want = os.path.normcase(os.path.abspath(folder)).rstrip("\\/")
+    for entry in (os.environ.get("PATH") or "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        try:
+            if entry and os.path.normcase(os.path.abspath(os.path.expanduser(entry))).rstrip("\\/") == want:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def gnomonkit_prog() -> str:
-    """How the user runs core's command in a terminal: `python "<core>/gnomonkit.py"`, which works when
-    `gnomonkit` is not on PATH; plain `gnomonkit` only when core's script can't be found."""
+    """How the user runs core's command in a terminal: plain `gnomonkit` when the launcher is installed and
+    on PATH (or core's script can't be found), else `python "<core>/gnomonkit.py"`, resolved now."""
+    if launcher_on_path():
+        return "gnomonkit"
     script = core_script()
     return 'python "%s"' % script if script else "gnomonkit"
+
+
+def _version_note(prog: str) -> list:
+    """For the `python "<core>/gnomonkit.py"` form: that folder changes when core updates."""
+    if not prog.startswith('python "'):
+        return []
+    return ["That path is the installed core version's folder, so a command copied from an earlier message stops "
+            "working after core updates. `%s install-launcher` puts a plain `gnomonkit` command on PATH that "
+            "keeps working." % prog]
 
 
 def refusal_text(d: Decision, prog: str | None = None) -> str:
@@ -721,8 +775,8 @@ def refusal_text(d: Decision, prog: str | None = None) -> str:
     head = "refused by orchestration grants: a session in %s may not %s in %s (%s)." % (
         d.from_dir or "?", _WHAT.get(d.action, d.action), d.to_dir or "an unknown folder", d.reason)
     if d.status in ("malformed", "unreadable", "version"):
-        return (head + "\nNothing is allowed until the user fixes %s (`%s grants list` shows the problems)."
-                % (d.path, prog))
+        return "\n".join([head + "\nNothing is allowed until the user fixes %s (`%s grants list` shows the "
+                                 "problems)." % (d.path, prog)] + _version_note(prog))
     if d.status in ("action", "agent", "target", "requester"):
         return head
     lines = [head, "Only the user can allow it. The grant that would, in %s:" % d.path, ""]
@@ -731,7 +785,7 @@ def refusal_text(d: Decision, prog: str | None = None) -> str:
               "    " + add_command(d, prog)]
     if d.status == "missing":
         lines.append("or sets grants up with `%s setup security`." % prog)
-    return "\n".join(lines)
+    return "\n".join(lines + _version_note(prog))
 
 
 def _told_path(requester_id: str) -> str:

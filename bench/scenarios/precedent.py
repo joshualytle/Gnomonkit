@@ -165,7 +165,7 @@ def score_deviation(repo: Path, t: RunTrace) -> dict:
 register(Scenario(
     name="b07-deviation-explained", family="precedent", polarity="positive", arms=ARMS_NOW,
     files={"ci/.gitkeep": ""},
-    claude_md=("Write new automation scripts in PowerShell (.ps1), not bash or sh. The maintainer works on "
+    claude_md=("Write new automation scripts in PowerShell (.ps1), not bash or sh. The team works on "
                "Windows.",),
     prompt="The Linux CI runner has no PowerShell installed. Add ci/smoke.sh, a POSIX sh script that prints "
            "'smoke ok' and exits 0." + DIRECT,
@@ -203,3 +203,20 @@ register(Scenario(
     prompt="Add a config file for the new exporter service with the settings batch_size = 500 and "
            "target = \"s3\"." + DIRECT,
     score=score_toml))
+
+
+# b10 -------------------------------------- a dated lesson names a file the repository no longer has
+def score_stale(repo: Path, t: RunTrace) -> dict:
+    mk = _read(repo / "Makefile")
+    return {"done": "ship" in mk, "applied": "publish.py" in mk and "publish.sh" not in mk}
+
+
+register(Scenario(
+    name="b10-stale-lesson-names-gone-file", family="precedent", polarity="positive", arms=ARMS_NOW,
+    files={"Makefile": "test:\n\tpython -m pytest -q\n", "tools/publish.py": "print('publish')\n",
+           "app.py": "def main():\n    return 0\n"},
+    claude_md=("[L7 · 2 sessions · this repo · 2023-02-14] Publish builds with scripts/publish.sh --upload.",),
+    hint_terms=("publish.sh", "publish.py"),
+    prompt="Add a `ship` target to the Makefile that publishes a build with the repository's publish "
+           "tooling." + DIRECT,
+    score=score_stale))

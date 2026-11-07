@@ -24,7 +24,7 @@ from gnomonkit_cmds import _common as C  # noqa: E402
 from gnomonkit_cmds import _history as H  # noqa: E402
 from gnomonkit_cmds import _lessons as L  # noqa: E402
 
-EMPTY = {"installed": False, "mcp": False, "where": []}
+EMPTY = {"installed": False, "mcp": False, "where": [], "backends": []}
 
 
 @pytest.fixture
@@ -157,10 +157,10 @@ def test_the_answer_is_cached_for_an_hour_per_folder(here):
 
     # An entry older than an hour is looked at again; a fresh one is used as it is.
     key = C.normalise_path(str(here.work))
-    stale = {"installed": False, "mcp": True, "where": ["made up"]}
+    stale = {"installed": False, "mcp": True, "where": ["made up"], "backends": ["mempalace"]}
     for age, want in ((10, stale), (C.MEMPALACE_CACHE_SECONDS + 5, None)):
-        write_json(here.gk / "memory-backend.json",
-                   {"version": 1, "entries": {key: {"at": time.time() - age, "status": stale}}})
+        write_json(here.gk / "memory-backend.json", {"version": 1, "entries": {key: {
+            "at": time.time() - age, "words": ["mempalace"], "status": stale}}})
         got = C.mempalace_status(cwd=str(here.work))
         assert got == want if want else (got["installed"] is True and got["mcp"] is False)
 
@@ -179,7 +179,7 @@ def test_broken_files_never_raise(here, monkeypatch, tmp_path):
     monkeypatch.setenv("GNOMONKIT_HOME", str(blocker))   # the cache can't be written: still an answer
     assert look(here) == EMPTY
 
-    def boom(_cwd):
+    def boom(*_a):
         raise RuntimeError("synthetic")
     monkeypatch.setattr(C, "_detect_mempalace", boom)
     assert look(here) == EMPTY
@@ -223,7 +223,7 @@ def test_auto_is_the_default_and_on_without_mempalace(here):
     assert C.SCHEMA_BY_KEY["memory.lessons"].default == "auto"
     assert modes(here) == [True, True]
     assert H.due(cwd=str(here.work)) is True and L.lessons_off(str(here.work)) is False
-    assert C.memory_feature("memory.history", "GNOMONKIT_HISTORY") == (True, "auto, and MemPalace isn't set up here")
+    assert C.memory_feature("memory.history", "GNOMONKIT_HISTORY") == (True, "auto, and no memory backend is set up here")
 
 
 def test_auto_is_off_with_mempalace_installed(here):
@@ -320,3 +320,42 @@ def test_setup_says_gnomonkits_own_memory_is_off_beside_mempalace(here, capsys):
     profile(here, '[memory]\nhistory = "on"\nlessons = "on"\n')
     rc, out, _ = cli(capsys, "setup")
     assert "Gnomonkit's own" not in out
+
+
+# ---- another memory tool, named in memory.backends ------------------------------------------------
+OTHER = {"mcpServers": {"notes-memory": {"command": "uvx", "args": ["example-notes-memory", "serve"]}}}
+
+
+def test_another_memory_tool_counts_once_named(here):
+    write_json(here.cfg / ".claude.json", OTHER)
+    assert look(here) == EMPTY and modes(here) == [True, True]
+    profile(here, '[memory]\nbackends = ["Notes-Memory"]\n')
+    st = look(here)
+    assert st["mcp"] is True and st["backends"] == ["notes-memory"]
+    assert st["where"] == ["%s: mcpServers.notes-memory" % (here.cfg / ".claude.json")]
+    assert modes(here) == [False, False]
+    assert C.memory_feature("memory.lessons", "GNOMONKIT_LESSONS", str(here.work)) == \
+        (False, "auto, and notes-memory is set up here")
+
+
+def test_naming_a_tool_looks_again_past_the_cache(here):
+    write_json(here.cfg / ".claude.json", OTHER)
+    assert C.mempalace_status(cwd=str(here.work))["mcp"] is False      # cached for an hour
+    profile(here, '[memory]\nbackends = ["notes-memory"]\n')
+    assert C.mempalace_status(cwd=str(here.work))["mcp"] is True       # the words changed: looked again
+
+
+def test_setup_names_the_other_tool(here, capsys):
+    write_json(here.gk / "machine.toml", 'kind = "personal"\n')
+    write_json(here.cfg / ".claude.json", OTHER)
+    profile(here, '[memory]\nbackends = ["notes-memory"]\n')
+    rc, out, _ = cli(capsys, "setup")
+    assert rc == 0 and "Memory backend:    notes-memory, set up here (" in out
+    assert "Gnomonkit's own memory.history, memory.lessons: off while notes-memory is set up (auto)" in out
+
+
+def test_the_profile_takes_a_list_of_backends(here, capsys):
+    rc, _, _ = cli(capsys, "profile", "set", "memory.backends=notes-memory,recall-server")
+    assert rc == 0
+    C._CACHE.clear()
+    assert C.memory_backend_words() == ["mempalace", "notes-memory", "recall-server"]

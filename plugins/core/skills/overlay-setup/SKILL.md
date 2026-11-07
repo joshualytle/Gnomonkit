@@ -31,6 +31,12 @@ where `python` is missing.
 
 `check` and `link` default to the overlay the personal profile lives in.
 
+When a project is first connected, run `gnomonkit audit [DIR]` before anything
+else. It reads the project and reports which project-local skills and rules
+belong in the overlay, and gives the setup steps where there is no overlay
+yet (docs/AUDIT.md). Show the user the report; `--apply` copies after they
+type the confirmation word in a terminal, which you cannot do for them.
+
 ## Making one
 
 1. Ask where it should live and what to call it. The name is the marketplace

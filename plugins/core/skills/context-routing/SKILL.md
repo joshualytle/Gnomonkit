@@ -1,4 +1,5 @@
 ---
+name: context-routing
 description: Activates when setting up a project folder, when CLAUDE.md passes one screen, or when one conversation carries unrelated work: load only the context a task needs.
 ---
 

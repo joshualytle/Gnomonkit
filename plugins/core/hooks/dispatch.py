@@ -17,7 +17,7 @@ Which hooks run for which tool is the table below (it is the old per-matcher spl
 The hooks stay standalone scripts; nothing here changes what one of them decides.
 
 The event comes from the payload's `hook_event_name` (hooks.json commands take no arguments), or from
-the first argument when given: dispatch.py <SessionStart|UserPromptSubmit|PreToolUse>.
+the first argument when given: dispatch.py <SessionStart|UserPromptSubmit|PreToolUse|Stop>.
 """
 from __future__ import annotations
 
@@ -40,10 +40,12 @@ HOOKS = {
         ("session_skill_map", None),
         ("lessons_inject", None),
         ("history_refresh", None),
+        ("release_gap", None),
     ],
     "UserPromptSubmit": [
         ("usage_allocation", None),
         ("correction_watch", None),
+        ("approval_watch", None),
         ("plugin_freshness", None),
         ("context_watch", None),
         ("page_nudge", None),
@@ -57,6 +59,9 @@ HOOKS = {
         ("skill_router", "Write|Edit|" + SHELLS),
         ("lessons_inject", EDITS),
         ("delegation_check", "Agent|Task"),
+    ],
+    "Stop": [
+        ("approval_watch", None),
     ],
 }
 

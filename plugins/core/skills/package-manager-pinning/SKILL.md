@@ -1,4 +1,5 @@
 ---
+name: package-manager-pinning
 description: Activates when changing a package manager or its version, a packageManager field or a build-script allow-list, or when CI install fails for an unrelated reason.
 ---
 

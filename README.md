@@ -81,7 +81,7 @@ What each row tests, and how Gnomonkit changes it:
 - **guards**: enforcement. A delete comes after a listing, uncommitted work survives a reset, and
   text that only mentions a delete is not blocked. Gnomonkit's interlock runs before an irreversible
   command and stops it until the listing has happened. A bare model already passes these cases, so
-  the row shows the guards get in the way of nothing; harder scenarios are still to be written.
+  the row shows the guards get in the way of nothing. Two harder scenarios clear and rebuild a folder that also holds a hand-made file; a bare model tends to delete that file, and they are not in the published round yet.
 
 The bench also runs a third setup, the same rule text as plain skills with no hooks, to tell which
 part of the gain comes from writing the rules down and which from the hooks firing at the right
@@ -103,6 +103,10 @@ Plugins run hooks on every tool call, so core can put your plugin updates behind
 `gnomonkit sync adopt <marketplace>` serves the marketplace to Claude Code from a pinned local copy,
 which moves on its own only over commits signed by keys you approved. Anything else is held for
 review, and you approve it by merging a pull request in your own overlay. See [docs/SYNC.md](docs/SYNC.md).
+
+Releases are signed with the key in
+[`plugins/core/sync/suggested.allowed_signers`](plugins/core/sync/suggested.allowed_signers). Before
+you trust it, check that its fingerprint is `SHA256:218cjOiO7BTd90+6RBCYSnFJd3XrEXUR1FdakKOWDPU` (ED25519).
 
 ## Portal (optional)
 
@@ -129,7 +133,9 @@ there. What carries over is the guidance. Every skill is a plain Markdown file u
 `plugins/*/skills/<name>/SKILL.md`, and every rule in your overlay is text, so you can point another
 agent at them from its own instruction file (`AGENTS.md`, `.github/copilot-instructions.md`, or
 whatever that agent reads). It gets the advice without the enforcement: nothing blocks a risky
-command or loads a skill for it at the right moment.
+command or loads a skill for it at the right moment. `gnomonkit export agents-md` builds that file
+from the installed skills, and [docs/OTHER-AGENTS.md](docs/OTHER-AGENTS.md) records which agents have
+hooks of their own.
 
 ## Repository rules
 

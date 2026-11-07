@@ -177,8 +177,13 @@ counts run low rather than high.
 | Each prompt | lessons that share at least two distinctive words with it, close to the best match; another repository's lessons never, this repository's first; none twice in a session; short replies and slash commands match nothing |
 | Before the first edit of a file | lessons that name the file |
 
-Each is tagged like `[L12 · 3 sessions · this repo]`, and Claude is asked to say in its reply which
-it used or set aside. Lessons are priors, not tested facts. Only the ids shown are logged, so the
+Each is tagged like `[L12 · 3 sessions · this repo · 2026-03-02]` (the day it was last written down), and
+Claude is asked to say in its reply which it used or set aside. A lesson scoped to the repository you are
+in is also checked against it: file names and `--flags` it mentions that no tracked file has any more
+are listed after it as `(CHECK: this repo no longer has ...; the lesson may be stale)`. The check uses
+`git ls-files` and `git grep`; outside a repository, or with git missing, nothing is claimed. Lessons
+scoped elsewhere are dated but not checked, since the names may belong to another project.
+Lessons are priors, not tested facts. Only the ids shown are logged, so the
 `effectiveness` report can count them; never the lesson text or your prompt.
 
 To stay quick on every prompt, the hook reads a token index that each `gnomonkit lessons` command
@@ -199,9 +204,10 @@ Two settings in your personal profile switch the two halves, each `auto` (the de
 
 `auto` is off when [MemPalace](https://github.com/MemPalace/mempalace) is set up on this machine (a
 `mempalace` command on PATH, or an MCP server for it registered with Claude Code, as
-[PROFILES.md](PROFILES.md#the-memory-backend) describes), so two memory tools don't both record your
-sessions and inject what they found. Anywhere else `auto` is on. Gnomonkit looks for MemPalace at
-most once an hour per folder; if the look fails, it counts as not set up and the feature stays on.
+[PROFILES.md](PROFILES.md#the-memory-backend) describes), or an MCP server for another memory tool
+you named in `memory.backends`, so two memory tools don't both record your sessions and inject what
+they found. Anywhere else `auto` is on. Gnomonkit looks for a backend at most once an hour per
+folder; if the look fails, it counts as not set up and the feature stays on.
 
 The first of these that says `on` or `off` decides: the environment variable, then the profile.
 `gnomonkit history status` shows which one did.

@@ -1,4 +1,5 @@
 ---
+name: token-efficiency
 description: Activates at the start of substantive work, when a session runs long, when planning delegation to subagents, or when reviewing how a session spent its budget.
 ---
 
@@ -23,12 +24,13 @@ Quick reference of the highest-leverage rules:
   isolation are valid non-token reasons; say which one applies.
 - **Context budget (§1):** past the budget (default 250k), write the
   handoff (state, decisions, next step) to the memory or handoff file,
-  then ask the user to `/compact` or start a fresh session with it.
-  Auto-compaction may happen; once a session has been compacted
-  automatically `max_compactions` times (default 2), write the handoff
-  (`session-close`). If the hook says manual compactions are left, tell
-  the user they can `/compact` or start fresh; otherwise recommend a fresh
-  session started from it, sooner if you are forgetting things.
+  then hand off yourself: run the `dispatch.py handoff ... --retire <your
+  own id>` line the hook gives (interjector's session-dispatch). Never ask
+  the user to `/compact` or to start a session; the one exception is a
+  primary whose running subs report to its name, which may carry on into
+  compaction until they have reported. Auto-compaction may happen; once a
+  session has been compacted automatically `max_compactions` times
+  (default 2), the same applies (`session-close`, then the handoff line).
 - **After a compaction (§11.3):** the `compact_carryover` hook injects
   what the summary tends to drop (open PRs, running task and subagent
   ids, edited files, the unanswered question, the handoff file). Treat

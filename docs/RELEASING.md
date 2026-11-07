@@ -48,9 +48,75 @@ python scripts/release_public.py publish 0.3.0    # signs the tag (touch the key
   reasoning. Patterns cannot find personal reasoning; this review and your read of the diff can.
 - A review finding blocks `publish`. Fix the text in development and build again, or, if it is a false
   alarm, record why: `release_public.py accept 0.3.0 <path:line> "<why it is safe>"`. Accepted findings
-  are listed in the release PR.
+  are listed in the release PR. An accept is keyed by the file and the flagged line's text, not its
+  number, so it holds when the line moves or the review words the reason differently. `check` says
+  which accepts matched and marks findings that are new since the previous run. After accepting,
+  `check 0.3.0 --review-only` re-runs just the review and the accept matching, without the gates or
+  the export tests.
 - Never merge the release PR with GitHub's button: that creates a different, unsigned commit.
   `publish` pushes the checked commit itself and the PR shows as merged.
+
+### Reading the diff: the triage page
+
+A release can add hundreds of hunks and most could never hold anything private. `check` (or
+`release_public.py triage 0.3.0` on its own) scores every added hunk 0-100 for the chance it reveals a
+person, their setup, evidence from their own use, or their reasoning, and writes a review page under the
+release's state folder (`triage.html`, the path is printed). Read that instead of the whole diff.
+
+- **Scoring.** Cheap signals (first person, measured-looking numbers, paths, hostnames, dates, quoted
+  speech, names, and what leakcheck's own patterns almost flag) give a pattern score, halved for code.
+  Quoted speech and capitalised word pairs count for nothing in code files, where nearly every hunk has
+  them. A model with no session context adds a judgement and a short reason; its prompt says the
+  project's own files, settings keys, commands, environment variables, integrations and placeholders are
+  public. A model score at or above the threshold is only a claim: a second pass asks the model to quote,
+  verbatim, the private string. If the quote is not in the hunk, or is one of the project's own terms (a
+  file in the repository, a settings key, a flag, a command, a public service, a placeholder), the model
+  score is set aside and the pattern score stands; otherwise the larger of the two counts. The page
+  header states the scorer, how many hunks the first pass kept and the second confirmed, and the
+  precision and recall of the same scorer on `scripts/triage_fixtures.py` (made-up negatives of the
+  shapes that fooled earlier scorers, and positives), so you can see how far to trust it. `--scorer auto` uses, in order, the command in
+  `GNOMONKIT_TRIAGE_COMMAND` (prompt on stdin, answers on stdout), a local model (Ollama on loopback;
+  `LOCAL_MODEL`, default `gemma4`) when `GNOMONKIT_DIGEST_COMMAND` or `LOCAL_MODEL` is set or one is
+  answering, then the `claude` CLI the review uses, then patterns alone, which the page and `check` say.
+  A missing model never blocks the triage; the personal-content review above still gates the release.
+- **The page.** Only hunks at or above `--threshold` (default 40) are shown, highest first, each with the
+  scorer's reason and Clean / Private: remove / Reword. Below them, every hidden hunk is listed by file
+  and line behind a Show hidden toggle, so nothing is dropped silently.
+- **Marking Private.** `release_public.py reject 0.3.0 <path:line> "<why>"`, or
+  `reject 0.3.0 --feedback FILE` with the page's Copy feedback block (Private and Reword both count).
+  The mark is tied to the hunk's exact text: `check` and `publish` fail while that text is in the
+  release, and it clears once the text changes and the release is built again.
+- `check --skip-triage` leaves the scoring out.
+
+## Keeping public current
+
+Merged work reaches users only when it is released, so the gap between development and the public
+repository is reported in three places. None of them builds, signs or publishes anything; releasing
+stays the manual steps above.
+
+- **`python scripts/release_public.py status`** compares the source ref (`source_ref`, e.g.
+  `origin/main`) with the last release: the tip of `<dev_remote>/<public_branch>` and the newest
+  `vX.Y.Z` tag on it. It counts only commits that touch a path the manifest publishes (a commit outside
+  it never reaches the public side), lists the CHANGELOG headings added since the release and each
+  plugin's version on both sides, and ends with one line:
+
+  ```text
+  3 public-facing changes since v0.3.0 (oldest 9 days ago); next release 0.3.1: run release_public.py build 0.3.1
+  ```
+
+  It reads local refs only; `--fetch` fetches the development remote first and reads the public
+  repository's `main` (one read-only `ls-remote`) to confirm it matches the lineage. `--json` gives the
+  same as data, `--markdown` the tracking issue's body. When the published files are identical to the
+  source's, the gap is zero even if commits touched them (a change and its revert).
+- **A weekly workflow** (`.github/workflows/release-waiting.yml`, development repository only, also run
+  by hand with workflow_dispatch) runs `status --fetch`. When the oldest waiting change is older than
+  `release_after_days` in `release/config.json` (default 7), it opens an issue titled
+  `Release waiting: N changes since vX.Y.Z`, or updates the open one, and closes it once nothing is
+  waiting.
+- **A session-start line from core**, only in a checkout that has `release/config.json` (the
+  development repository itself) and at most once a day per repository: when the gap is past the same
+  threshold, the session sees `Release waiting: <the verdict>`. It never touches the network, so it is
+  as current as the last fetch. `GNOMONKIT_RELEASE_GAP=off` silences it.
 
 ## Signing for the sync gate
 

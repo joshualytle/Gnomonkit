@@ -332,6 +332,42 @@ def test_a_trusted_parent_does_not_cover_a_nested_repository(root):
     assert T.trust_state(outer) is None
 
 
+def _worktree(main, wt):
+    """A linked worktree of `main` at `wt`, laid out as `git worktree add` leaves it."""
+    wt_git = main / ".git" / "worktrees" / wt.name
+    wt_git.mkdir(parents=True)
+    (wt_git / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+    (wt_git / "commondir").write_text("../..\n", encoding="utf-8")
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: %s\n" % wt_git, encoding="utf-8")
+    return wt
+
+
+def test_a_worktree_is_trusted_when_its_main_checkout_is(root):
+    """Claude Code keeps one project per repository and never prompts inside its worktrees."""
+    main = make_repo(root / "alpha", GH + "example-user/alpha")
+    wt = _worktree(main, root / "alpha.worktrees" / "feature")
+    assert T.main_checkout(wt) == F(main) and T.main_checkout(main) is None
+    claude_file({F(main): {"hasTrustDialogAccepted": True}})
+    assert T.trust_state(wt) is True and T.trust_state(wt / "src") is True
+    claude_file({})
+    assert T.trust_state(wt) is False
+    claude_file({F(wt): {"hasTrustDialogAccepted": True}})        # its own entry still counts
+    assert T.trust_state(wt) is True
+
+
+def test_the_trust_fix_for_a_worktree_names_its_main_checkout(root):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dispatch_for_fix", str(DISPATCH))
+    d = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(d)
+    main = make_repo(root / "alpha", GH + "example-user/alpha")
+    wt = _worktree(main, root / "alpha.worktrees" / "feature")
+    fix = d.trust_fix(wt)
+    assert F(main) in fix and "no trust prompt inside a worktree" in fix and str(wt) not in fix
+    assert "worktree" not in d.trust_fix(main)
+
+
 def test_sync_finds_nested_repositories_only_when_asked_to_look_deeper(root):
     outer = make_repo(root / "outer", GH + "example-user/outer")
     inner = make_repo(outer / "inner", GH + "example-user/inner")

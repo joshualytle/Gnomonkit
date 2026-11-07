@@ -72,7 +72,14 @@ could not be fetched**, even when it is signed, until the fetch works again.
 When `gnomonkit` is adopted with an overlay set, adopt drafts the pull request that adds the release key
 Gnomonkit suggests (`plugins/core/sync/suggested.allowed_signers`) to your overlay; set the overlay later
 and `gnomonkit sync approve-draft gnomonkit-signers` drafts it then. Check the key's fingerprint against the
-one the maintainers publish, then merge it.
+one the maintainers publish, then merge it. The current release key is:
+
+```text
+SHA256:218cjOiO7BTd90+6RBCYSnFJd3XrEXUR1FdakKOWDPU (ED25519)
+```
+
+To check the line you are about to merge, save it to a file and run `ssh-keygen -lf <file>`; the
+fingerprint it prints must match the one above.
 
 ## Checks
 

@@ -123,6 +123,15 @@ On no, `working.remote=no` goes in the `profile set` call like any other
 answer, and nothing else changes. Later, "I'm on the phone more now" is
 `setup remote on` again; "turn Remote Control off" is `setup remote off`.
 
+**Offer agent view to anyone who runs many sessions.** When the interjector
+plugin is installed and `working.remote` was not yes, ask once: "Do you run
+several sessions at once and want them all in one list (Claude Code's agent
+view, `claude agents`) instead of VS Code tabs?" On yes, add
+`dispatch.primary_client=terminal` to the `profile set` call: primaries then
+start in the background with Remote Control, pinned in agent view, and the
+session-dispatch skill's `board`, `adopt`, `pin` and `attach` run the rest.
+On no, leave it unset: VS Code tabs stay the default and nothing changes.
+
 `machine.shell` and `machine.kind` go to the machine profile (one person can
 have a personal and a work machine), and `plan.label` / `plan.monthly_usd` go
 to the subscription file the effectiveness collector reads; `profile set`

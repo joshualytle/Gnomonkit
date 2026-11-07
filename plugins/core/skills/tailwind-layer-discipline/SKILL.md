@@ -1,4 +1,5 @@
 ---
+name: tailwind-layer-discipline
 description: Activates when adding or editing global CSS in a Tailwind project, or when a utility class seems to have no effect and !important is tempting.
 ---
 

@@ -53,8 +53,8 @@ transcripts ──> core effectiveness.py --json ──> <data dir>/metrics.json
   review, open), stale claims flagged, with last activity, age and a link to the issue. The portal
   never calls GitHub, so the tab is as fresh as the last work command; the note under it says when
   each repository was read. On a server with no work file the tab says how to fill it.
-- **Trust** (core 0.32.0 or newer, loopback mode only), from core's `gnomonkit trust status --json`
-  ([folder-trust design](specs/2026-10-26-folder-trust-design.md)): every `[[trust]]` root with its
+- **Trust** (core 0.32.0 or newer, loopback mode only), from core's `gnomonkit trust status --json`:
+  every `[[trust]]` root with its
   level, the repositories under each root with what they resolve to (trusted; pending, which
   `gnomonkit trust sync` would trust; not trusted, with the reason; or unknown), and the folders
   Claude Code trusts that no root covers, grouped by their parent folder. The tab changes nothing:

@@ -1,4 +1,5 @@
 ---
+name: owner-voice-documents
 description: Activates when writing anything the owner will send under their own name (counsel briefing, vendor letter, compliance statement, memo) or editing one after critique.
 ---
 

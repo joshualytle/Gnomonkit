@@ -1,4 +1,5 @@
 ---
+name: enumerate-before-destroying
 description: Activates before any irreversible action: wiping storage, mkfs/dd, DROP/TRUNCATE, deleting volumes or buckets, force-push, reimaging, or passing -f to a tool that refused.
 ---
 

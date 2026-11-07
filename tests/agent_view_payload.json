@@ -1,0 +1,18 @@
+[
+  {"id": "a1b2c3d4", "kind": "background", "startedAt": 1700000001000, "sessionId": "11111111-0000-4000-8000-000000000001",
+   "name": "demo-repo:release", "cwd": "{demo}", "pid": 401, "status": "idle", "state": "working"},
+  {"id": "a1b2c3d5", "kind": "background", "startedAt": 1700000002000, "sessionId": "11111111-0000-4000-8000-000000000002",
+   "name": "sub:release/fix-totals", "cwd": "{demo}", "pid": 402, "status": "busy", "state": "working"},
+  {"id": "a1b2c3d6", "kind": "background", "startedAt": 1700000003000, "sessionId": "11111111-0000-4000-8000-000000000003",
+   "name": "sub:release/docs-pass", "cwd": "{demo}", "pid": 403, "status": "idle", "state": "blocked"},
+  {"id": "a1b2c3d7", "kind": "background", "startedAt": 1700000004000, "sessionId": "11111111-0000-4000-8000-000000000004",
+   "name": "sub:release/lint", "cwd": "{demo}", "state": "done"},
+  {"id": "a1b2c3d8", "kind": "background", "startedAt": 1700000005000, "sessionId": "11111111-0000-4000-8000-000000000005",
+   "name": "sub:release/old-probe", "cwd": "{demo}", "state": "stopped"},
+  {"id": "a1b2c3d9", "kind": "background", "startedAt": 1700000006000, "sessionId": "11111111-0000-4000-8000-000000000006",
+   "name": "sub:release/flaky", "cwd": "{demo}", "state": "failed"},
+  {"kind": "interactive", "startedAt": 1700000007000, "sessionId": "22222222-0000-4000-8000-000000000007",
+   "name": "other-repo:notes", "cwd": "{other}", "pid": 501, "status": "idle"},
+  {"kind": "interactive", "startedAt": 1700000008000, "sessionId": "22222222-0000-4000-8000-000000000008",
+   "name": "other-repo:busy-tab", "cwd": "{other}", "pid": 502, "status": "busy"}
+]

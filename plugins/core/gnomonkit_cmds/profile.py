@@ -121,7 +121,7 @@ def _choices(s: C.Setting) -> str:
         return _shells_here()
     return {"int": "a whole number, 0 = off" if "0 = off" in s.label else "a whole number",
             "number": "a number", "bool": "true | false", "list": "items separated by commas",
-            "text": "one line of text", "path": "a folder path", "repo": "owner/name",
+            "text": "one line of text", "path": "a folder path", "repo": "owner/name", "tracker": "owner/name or dev.azure.com/org/project",
             "choice": "a shell found here"}.get(s.kind, s.kind)
 
 

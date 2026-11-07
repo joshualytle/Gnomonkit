@@ -149,7 +149,8 @@ gate, and those whose output reports a finding.
 
 USAGE. Each assistant API message once (across the session and its
 subagents): tokens by UTC day (daily_timezone says so beside the daily rows),
-project and session, and est_cost_usd from
+project (the session folder, a git worktree folded into its main checkout) and
+session, and est_cost_usd from
 MODEL_PRICES, labelled an API-equivalent estimate; an unlisted model has no
 cost and is counted as unpriced.
 
@@ -197,6 +198,7 @@ import os
 import importlib.util
 import re
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -1162,10 +1164,50 @@ def write_private(path: Path, text: str) -> None:
         raise
 
 
-def _project_label(summary: dict | None, fallback: str) -> str:
+_MAIN_CHECKOUT: dict = {}     # normalised cwd -> normalised main checkout (one git call per distinct cwd)
+_WORKTREE_NAMES = (re.compile(r"^(.+)/\.claude/worktrees/[^/]+$", re.I), re.compile(r"^(.+)\.worktrees/[^/]+$", re.I))
+
+
+def _norm_path(p: str) -> str:
+    """Forward slashes, no trailing slash, an upper-case drive letter: one spelling per folder."""
+    p = p.replace("\\", "/").rstrip("/")
+    return p[0].upper() + p[1:] if re.match(r"^[A-Za-z]:", p) else p
+
+
+def _main_checkout(cwd: str) -> str:
+    """The main checkout a worktree belongs to; any other folder is itself. git when the folder exists, else
+    the usual worktree locations (<repo>.worktrees/<name>, <repo>/.claude/worktrees/<name>) by name."""
+    cwd = _norm_path(cwd)
+    if cwd in _MAIN_CHECKOUT:
+        return _MAIN_CHECKOUT[cwd]
+    root = None
+    if os.path.isdir(cwd):
+        try:
+            r = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir", "--git-common-dir"],
+                               capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            out = r.stdout.split("\n") if r.returncode == 0 else []
+            if len(out) >= 2 and out[0].strip() and out[1].strip():
+                git_dir, common = (os.path.normpath(os.path.join(cwd, x.strip())) for x in out[:2])
+                root = cwd if git_dir == common else _norm_path(
+                    os.path.dirname(common) if os.path.basename(common) == ".git" else common)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if root is None:
+        m = next((m for m in (rx.match(cwd) for rx in _WORKTREE_NAMES) if m), None)
+        root = m.group(1) if m else cwd
+    _MAIN_CHECKOUT[cwd] = root
+    return root
+
+
+def _project_key(summary: dict | None, fallback: str) -> str:
+    """One key per project: the session cwd with a worktree folded into its main checkout, else the fallback
+    (the transcript folder name), so worktree sessions and differently spelled folders land in one row."""
     cwd = (summary or {}).get("cwd") or ""
-    name = re.split(r"[\\/]", cwd.rstrip("\\/"))[-1] if cwd else ""
-    return name or fallback
+    return _main_checkout(cwd) if cwd.strip("\\/") else fallback
+
+
+def _project_label(summary: dict | None, fallback: str) -> str:
+    return _project_key(summary, fallback).rstrip("/").rsplit("/", 1)[-1] or fallback
 
 
 def dominant_model(S: dict) -> str:
@@ -1344,7 +1386,7 @@ def dispatched_sessions(gk: Path, sessions: dict, summaries: dict, cutoff_iso: s
         checked = [f for f in flags if f is not None]
         rows.append({
             "key": key, "name": rec.get("name"), "role": rec.get("role") or "unknown", "parent": rec.get("parent"),
-            "project": re.split(r"[\\/]", str(rec.get("project") or "").rstrip("\\/"))[-1] or "unknown",
+            "project": _project_label({"cwd": str(rec.get("project") or "")}, "unknown"),
             "started": rec.get("started"), "done": bool(rec.get("done")),
             "model": str(rec.get("model") or "") or (dominant_model(S) if S else "") or "unknown",
             "effort": str(rec.get("effort") or "") or None,
@@ -2101,8 +2143,9 @@ def usage(sessions: dict, summaries: dict, cutoff_iso: str, now: float | None = 
                 last = max(last, ts)
         if not sa["turns"]:
             continue
-        pk = s["project"]
-        p = projects.setdefault(pk, dict(_acc(), project=pk, label=_project_label(main_v, pk), sessions=0))
+        cwd_v = next((summaries[str(f)] for f in files if (summaries.get(str(f)) or {}).get("cwd")), None)
+        pk, label = _project_key(cwd_v, s["project"]), _project_label(cwd_v, s["project"])
+        p = projects.setdefault(pk, dict(_acc(), project=pk, label=label, sessions=0))
         p["sessions"] += 1
         for k in ("turns", "input", "output", "cache_creation", "cache_read", "total", "unpriced_turns",
                   "unpriced_tokens"):
@@ -2111,7 +2154,7 @@ def usage(sessions: dict, summaries: dict, cutoff_iso: str, now: float | None = 
         for mo, c in s_month.items():
             proj_month[pk][mo] += c
         per_session.append(dict(_fin(sa), session=Path(skey).name, project=pk,
-                                label=_project_label(main_v, pk), first_ts=first, last_ts=last,
+                                label=label, first_ts=first, last_ts=last,
                                 title=(main_v or {}).get("title") or "", _months=dict(s_month)))
     for mk, a in models.items():
         if mk not in MODEL_PRICES:

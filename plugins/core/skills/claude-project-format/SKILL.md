@@ -1,4 +1,5 @@
 ---
+name: claude-project-format
 description: Activates when setting up Claude Code in a repo, when CLAUDE.md grows long, or when deciding whether a rule belongs in CLAUDE.md, a skill or a hook.
 ---
 

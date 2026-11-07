@@ -1,4 +1,5 @@
 ---
+name: secret-safe-inspection
 description: Activates before reading a config, secret, state file or API response that may hold a credential (get -o yaml, env dumps, curl output, describe output).
 ---
 

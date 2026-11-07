@@ -1,4 +1,5 @@
 ---
+name: agent-shell-traps
 description: Activates when running tests or a build through a pipe, writing a PR body, a patch or cleanup script, re-running CI, or starting long jobs: your own tooling can report false success.
 ---
 

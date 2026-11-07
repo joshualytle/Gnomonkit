@@ -121,7 +121,7 @@ H4 = tempfile.mkdtemp(prefix="ij-ptc-")
 S = store(H4)
 script = os.path.join(H4, "hist.py")
 with open(script, "w", encoding="utf-8") as fh:
-    fh.write("import sys\nq=sys.argv[-1].lower()\nprint('2026-09-02 you said: use eu-west-2' if 'region' in q else '')\n")
+    fh.write("import sys\nq=sys.argv[-1].lower()\nprint('2026-09-02 bucket region: you said use eu-west-2' if 'region' in q else '')\n")
 HIST = {"GNOMONKIT_HISTORY_SEARCH": json.dumps([sys.executable, script])}
 ask = pre("AskUserQuestion", {"questions": [{"question": "Which region should the bucket use?",
                                              "options": [{"label": "us-east-1"}, {"label": "eu-west-2"}]}]},
@@ -143,10 +143,36 @@ check("no second hold while continuing", out is None)
 
 rc, out = run(H4, stop(sid="q", pid="c1", msg="Done.\n\nShould I rename the tests too?"), **HIST)
 check("question with no history match is let through", out is None)
+off_topic = os.path.join(H4, "off_topic.py")
+with open(off_topic, "w", encoding="utf-8") as fh:
+    fh.write("print('2026-08-01 the region work: deployed the login page')\n")
+rc, out = run(H4, stop(sid="q", pid="c2", msg="Done.\n\nShould I rename the fixtures too?"),
+              GNOMONKIT_HISTORY_SEARCH=json.dumps([sys.executable, off_topic]))
+check("a match on the task alone, nothing about the question: let through", out is None)
 rc, out = run(H4, stop(sid="q", pid="d1", msg="Done.\n\nWhich region should it use?"))
 check("no history source: question let through", out is None)
 rc, out = run(H4, stop(sid="q", pid="e1", msg="Here it is:\n```\nok = ask('Which region?')\n```\nDone."), **HIST)
 check("question inside a code block is not a question to the user", out is None)
+
+# Agents' messages to each other are dropped from the results before anything is quoted or judged.
+AGENT_ONLY = ("[1] p · 2026-01-02\n    > Another Claude session sent a message: which region should it use\n"
+              "[2] p · 2026-01-03\n    > [Subagent hand-back] region work done")
+MIXED = AGENT_ONLY + "\n[3] p · 2026-01-04\n    > the region is eu-west-2, you said"
+for name, body in (("agent_only", AGENT_ONLY), ("mixed", MIXED)):
+    with open(os.path.join(H4, name + ".py"), "w", encoding="utf-8") as fh:
+        fh.write("import sys\nsys.stdout.reconfigure(encoding='utf-8')\nprint(" + ascii(body) + ")\n")
+rc, out = run(H4, stop(sid="q", pid="m1", msg="Done.\n\nWhich region should it use?"),
+              GNOMONKIT_HISTORY_SEARCH=json.dumps([sys.executable, os.path.join(H4, "agent_only.py")]))
+check("history holding only agent-to-agent traffic: let through", out is None)
+rc, out = run(H4, stop(sid="q", pid="m2", msg="Done.\n\nWhich region should it use?"),
+              GNOMONKIT_HISTORY_SEARCH=json.dumps([sys.executable, os.path.join(H4, "mixed.py")]))
+reason = (out or {}).get("reason", "")
+check("mixed history: held on the user's result, agent results not quoted",
+      (out or {}).get("decision") == "block" and "eu-west-2" in reason
+      and "Another Claude" not in reason and "hand-back" not in reason)
+rc, out = run(H4, stop(sid="q", pid="m3", msg="Built it.\n\nWaiting on you:\n1. Set the bucket region in the console.\n2. Release 0.0.4."),
+              **HIST)
+check("a to-do list for the user at Stop is not held", out is None)
 
 # "What should it be called?" names nothing; the turn's task supplies the subject.
 VAGUE = ("I need one detail from you before I create it. What should it be called?\n\n"
@@ -268,6 +294,67 @@ rc, out = run(HR, stop(sid="r", pid="e", msg=NOTE_ONLY))
 check("a reply that is mostly a fenced note is not held", out is None)
 rc, out = run(HR, stop(sid="r", pid="f", msg=REPORT), GNOMONKIT_REPLY_CHECK="off")
 check("GNOMONKIT_REPLY_CHECK=off turns it off", out is None)
+
+# --- A failing history source is not "nothing found" -------------------------------------------------
+HF = tempfile.mkdtemp(prefix="ij-fail-")
+S = store(HF)
+broken = os.path.join(HF, "broken.py")
+with open(broken, "w", encoding="utf-8") as fh:
+    fh.write("import sys\nsys.stderr.write('search index missing\\n')\nsys.exit(2)\n")
+BROKEN = {"GNOMONKIT_HISTORY_SEARCH": json.dumps([sys.executable, broken])}
+rc, out = run(HF, stop(sid="f", pid="u1", msg="Done.\n\nWhich region should it use?"), **BROKEN)
+check("a failing source never holds the turn", rc == 0 and out is None)
+evs = [json.loads(ln) for ln in (S.session_dir("f") / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+fails = [e for e in evs if e.get("event") == "HistorySearchFailed"]
+check("the failure is logged with its reason",
+      len(fails) == 1 and fails[0].get("reason") == "exit 2: search index missing" and fails[0].get("prompt_id") == "u1")
+rc, out = run(HF, pre("Bash", {"command": "ls"}, sid="f", pid="u2"), **BROKEN)
+ctx = ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext", "")
+check("Claude is told once, as context at the next tool call",
+      ctx.startswith("INTERJECTOR (predict-then-confirm, automatic): history search failed: exit 2: search index missing")
+      and "not being checked against history" in ctx)
+rc, out = run(HF, stop(sid="f", pid="u3", msg="Done.\n\nWhich bucket should it use?"), **BROKEN)
+rc, out2 = run(HF, pre("Bash", {"command": "ls"}, sid="f", pid="u4"), **BROKEN)
+evs = (S.session_dir("f") / "events.jsonl").read_text(encoding="utf-8")
+check("a second failure is logged but not told again",
+      out is None and out2 is None and evs.count("HistorySearchFailed") == 2)
+ask_f = pre("AskUserQuestion", {"questions": [{"question": "Which region should the bucket use?"}]}, sid="f2", pid="v1")
+rc, out = run(HF, ask_f, **BROKEN)
+hso = (out or {}).get("hookSpecificOutput") or {}
+check("AskUserQuestion with a failing source is not denied; the note arrives with it",
+      hso.get("permissionDecision") is None and "history search failed" in hso.get("additionalContext", ""))
+rc, out = run(HF, stop(sid="f", pid="u5", msg="Done.\n\nWhich region should it use?"),
+              GNOMONKIT_HISTORY_SEARCH=json.dumps([os.path.join(HF, "no-such-search-tool")]))
+check("a source that cannot start fails open too", rc == 0 and out is None)
+
+# --- A question about what a name means searches the name ------------------------------------------
+HT = tempfile.mkdtemp(prefix="ij-term-")
+S = store(HT)
+seen = os.path.join(HT, "queries.txt")
+term_src = os.path.join(HT, "term.py")
+with open(term_src, "w", encoding="utf-8") as fh:
+    fh.write("import sys\nq=sys.argv[-1]\nopen(sys.argv[1],'a',encoding='utf-8').write(q+'\\n')\n"
+             "print('2026-09-03 QZX is the nightly export job' if q == 'QZX' else '')\n"
+             "print('2026-09-04 ledger task: ZRT means the weekly rollup' if 'ledger' in q else '')\n")
+TERM = {"GNOMONKIT_HISTORY_SEARCH": json.dumps([sys.executable, term_src, seen])}
+run(HT, {"hook_event_name": "UserPromptSubmit", "session_id": "t", "prompt_id": "w1",
+         "prompt": "Tidy the ledger task and its export settings."}, **TERM)
+rc, out = run(HT, pre("AskUserQuestion", {"questions": [{"question": "What does QZX stand for?"}]},
+                      sid="t", pid="w1"), **TERM)
+hso = (out or {}).get("hookSpecificOutput") or {}
+queries = open(seen, encoding="utf-8").read().splitlines()
+check("a term question searches the term alone, and holds on its match",
+      hso.get("permissionDecision") == "deny" and "nightly export job" in hso.get("permissionDecisionReason", "")
+      and queries == ["QZX"])
+run(HT, {"hook_event_name": "UserPromptSubmit", "session_id": "t", "prompt_id": "w2",
+         "prompt": "Tidy the ledger task and its export settings."}, **TERM)
+rc, out = run(HT, pre("AskUserQuestion", {"questions": [{"question": "What does ZRT stand for?"}]},
+                      sid="t", pid="w2"), **TERM)
+hso = (out or {}).get("hookSpecificOutput") or {}
+queries = open(seen, encoding="utf-8").read().splitlines()
+check("when the term alone finds nothing, the task and question are searched",
+      "weekly rollup" in hso.get("permissionDecisionReason", "")
+      and queries[1:] == ["ZRT", "Tidy the ledger task and its export settings. What does ZRT stand for?"])
 
 print(f"\n  {len(FAILS)} failed" if FAILS else "\n  all ok")
 sys.exit(1 if FAILS else 0)

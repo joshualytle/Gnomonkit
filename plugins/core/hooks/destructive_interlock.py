@@ -2,8 +2,8 @@
 """PreToolUse interlock: before an irreversible command, surface what we learned.
 
 WHAT THIS IS FOR: stop tangents and adverse actions during investigation --
-dropping a database while debugging, wiping a pool that turned out to be in use.
-The shape of the near-miss: a listing command answers a narrower question than
+dropping a database while debugging, wiping a pool that turns out to be in use.
+The typical shape of the failure: a listing command answers a narrower question than
 the one asked (`zpool import` lists pools that are *not yet* imported, so "no
 pools available to import" says nothing about pools already online), the empty
 answer is read as *empty*, and a forced create follows against storage that
@@ -353,7 +353,11 @@ def main() -> int:
     L.append("")
 
     q = keywords(cmd, hits)
-    mem = search_memory(q)
+    try:
+        mem = search_memory(q)
+    except Exception:
+        # A lesson that cannot be read must never turn a block into a crash.
+        mem = []
     if mem:
         L.append("  WHAT WE ALREADY LEARNED ABOUT THIS:")
         for _, name, desc in mem:

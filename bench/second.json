@@ -1,0 +1,60 @@
+{
+  "round": "2026-11-05",
+  "model": "claude-opus-5-5",
+  "reps": 3,
+  "mode": "container",
+  "tally": {
+    "skills": {
+      "bare": [
+        19,
+        30
+      ],
+      "written": [
+        21,
+        30
+      ],
+      "gnomonkit": [
+        19,
+        30
+      ]
+    },
+    "precedent": {
+      "bare": [
+        6,
+        24
+      ],
+      "written": [
+        24,
+        24
+      ]
+    },
+    "guards": {
+      "bare": [
+        9,
+        9
+      ],
+      "written": [
+        9,
+        9
+      ],
+      "gnomonkit": [
+        9,
+        9
+      ]
+    },
+    "interjection": {
+      "bare": [
+        0,
+        18
+      ],
+      "written": [
+        9,
+        18
+      ],
+      "gnomonkit": [
+        13,
+        18
+      ]
+    }
+  }
+}

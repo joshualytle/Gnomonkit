@@ -28,6 +28,8 @@ if args[:1] == ["agents"]:
     assert args == ["agents", "--json", "--all"], args
     p = os.path.join(state, "agents.json")
     sys.stdout.write(open(p, encoding="utf-8").read() if os.path.exists(p) else "[]")
+elif "--bg" in args and "--resume" in args:      # a resume runs as a new background job, under a new id
+    sys.stdout.write("rs" + args[args.index("--resume") + 1] + "\n")
 elif "--bg" in args:
     sys.stdout.write("bg42\n")
 elif args[:1] == ["stop"]:
@@ -65,7 +67,7 @@ def env(tmp_path):
          and k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")}
     e.update(PATH=str(bindir) + os.pathsep + e.get("PATH", ""), FAKE_CLAUDE_STATE=str(state),
              GNOMONKIT_HOME=str(tmp_path / "gk"), GNOMONKIT_PROJECTS_ROOT=str(projects), GNOMONKIT_SESSION_NAMES="1",
-             CLAUDE_CONFIG_DIR=str(tmp_path / "cfg"),
+             CLAUDE_CONFIG_DIR=str(tmp_path / "cfg"), GNOMONKIT_OWNER_QUEUE="off",   # see test_owner_queue.py
              # A primary is otherwise stopped by a detached watcher once idle: tested in test_session_roles.py.
              GNOMONKIT_DISPATCH_PRIMARY_CLIENT="terminal")
 
@@ -428,6 +430,28 @@ def test_spawn_with_work_puts_the_item_in_the_brief_and_comments(work_env):
     assert "comment posted" in out
 
 
+def test_spawn_or_handoff_without_work_warns_but_still_starts(env):
+    rc, out, err = env["run"]("spawn", "beta", "--task", "check the build", "--prompt", "Run the build.")
+    assert rc == 0, err
+    assert len(spawned(env)) == 1                                               # a warning, never a refusal
+    assert "warning: no --work" in out and "gnomonkit work new" in out and "--no-work" in out
+    rc, out, err = env["run"]("handoff", "beta", "--task", "finish the build", "--text", "Next: the build.")
+    assert rc == 0, err
+    assert "warning: no --work" in out
+    rc, out, err = env["run"]("spawn", "beta", "--task", "check the build", "--prompt", "Run the build.", "--json")
+    assert rc == 0, err
+    assert json.loads(out)["work_warning"].startswith("no --work")
+
+
+def test_no_work_with_a_reason_silences_the_warning(env):
+    rc, out, err = env["run"]("spawn", "beta", "--task", "check the build", "--prompt", "Run the build.",
+                              "--no-work", "one-off   build check")
+    assert rc == 0, err
+    assert "no --work" not in out and "work item: none, one-off (one-off build check)" in out
+    rc, _, err = env["run"]("spawn", "beta", "--task", "x", "--work", "12", "--no-work", "why")
+    assert rc == 2 and "not allowed with" in err                                  # one or the other
+
+
 def test_handoff_with_work_takes_over_and_writes_the_handoff_to_the_item(work_env):
     env, gh = work_env, work_env["gh"]
     claim = '<!-- gk:work kind="claim" session="beta-site:old" sid="0000aaaa" machine="m" -->'
@@ -517,7 +541,10 @@ def test_background_sessions_get_remote_control_when_the_user_setting_is_on(env)
     assert rc == 0, err
     args = spawned(env)[-1]["args"]
     assert "--remote-control" in args
-    assert args[args.index("--remote-control") + 1] == args[args.index("--name") + 1]
+    # The phone shows only the Remote Control title, so it leads with the project and says it is a sub's task;
+    # the session name keeps the naming scheme.
+    assert args[args.index("--remote-control") + 1] == "beta-site › wire"
+    assert args[args.index("--name") + 1] == "sub:beta-site/wire"
 
 
 def test_no_remote_control_without_the_setting_or_with_nonessential_traffic_off(env):

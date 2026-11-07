@@ -451,10 +451,65 @@ def test_without_an_overlay_only_the_suggested_key_is_checked(world, capsys):
     assert not G.list_held()
 
 
-def test_the_shipped_suggested_key_file_holds_no_key():
-    path = os.path.join(CORE, "sync", "suggested.allowed_signers")
-    with open(path, encoding="utf-8") as fh:
-        assert G.signer_lines(fh.read()) == []
+SHIPPED_SIGNERS = os.path.join(CORE, "sync", "suggested.allowed_signers")
+
+
+def shipped_signer_lines():
+    with open(SHIPPED_SIGNERS, encoding="utf-8") as fh:
+        return G.signer_lines(fh.read())
+
+
+def test_the_shipped_suggested_key_file_holds_a_parseable_release_key(tmp_path):
+    lines = shipped_signer_lines()
+    assert lines, "the suggested signers file holds no key, so no update is offered without an overlay"
+    for line in lines:
+        principal, rest = line.split(None, 1)
+        assert "@" in principal and principal.endswith("@users.noreply.github.com")
+        assert rest.startswith('namespaces="git" ')
+        key = G.key_of(line)
+        assert key
+        # ssh-keygen reads the key, and the fingerprint the docs publish is this key's.
+        pub = tmp_path / "key.pub"
+        pub.write_text(key + "\n", encoding="utf-8")
+        fp = sh("ssh-keygen", "-lf", str(pub)).split()[1]
+        assert fp == G.fingerprint(key)
+        for doc in ("README.md", os.path.join("docs", "SYNC.md")):
+            with open(os.path.join(ROOT, doc), encoding="utf-8") as fh:
+                assert fp in fh.read(), "%s does not publish the release key's fingerprint" % doc
+        with open(SHIPPED_SIGNERS, encoding="utf-8") as fh:
+            assert fp in fh.read()
+
+
+def test_the_shipped_file_format_verifies_a_commit(world, capsys, tmp_path):
+    """The shipped lines' shape (principal, namespaces option) passes the gate's own check: a synthetic key
+    written in that exact shape verifies a commit it signed, through the no-overlay path."""
+    name = G.SUGGESTED_FOR
+    world.first_release(name=name)
+    principal, rest = shipped_signer_lines()[0].split(None, 1)
+    options = rest[:rest.index(G.key_of(rest))]
+    signers = tmp_path / "shaped.allowed_signers"
+    signers.write_text("%s %s%s\n" % (MAINTAINER[1], options, G.key_of(world.key("good")[1])), encoding="utf-8")
+    C.atomic_write(G.config_path(), C.dumps({"suggested": {"signers": str(signers)}}))
+    rc, _, err = cli(capsys, "sync", "adopt", name)
+    assert rc == 0, err
+    good = world.commit({"plugins/tool/hooks/run.py": "print('v2')\n"})
+    cli(capsys, "sync", "check")
+    s = G.load_sources()["sources"][name]["last"]
+    assert s["state"] == "advanced" and s["pin"] == good
+
+
+def test_the_shipped_key_verifies_the_release_history():
+    """Where this checkout has a release tag, the shipped key verifies the commit it points at."""
+    r = subprocess.run(["git", "-C", ROOT, "tag", "--list", "v*", "--sort=-creatordate"], capture_output=True,
+                       text=True, creationflags=NO_WINDOW)
+    tags = (r.stdout or "").split()
+    if r.returncode != 0 or not tags:
+        pytest.skip("no release tag in this checkout")
+    commit = subprocess.run(["git", "-C", ROOT, "rev-parse", tags[0] + "^{commit}"], capture_output=True, text=True,
+                            creationflags=NO_WINDOW).stdout.strip()
+    r = subprocess.run(["git", "-C", ROOT] + G.verify_options(SHIPPED_SIGNERS) + ["verify-commit", commit],
+                       capture_output=True, text=True, creationflags=NO_WINDOW)
+    assert r.returncode == 0, r.stderr
 
 
 def test_status_lists_held_updates_and_the_explain_command(world, capsys):

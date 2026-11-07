@@ -14,6 +14,10 @@ supports Gnomonkit (see [DISCLAIMER.md](../DISCLAIMER.md)).
 - **[everything-claude-code](https://github.com/affaan-m/everything-claude-code)** (MIT). The
   always-on overhead section of the `token-efficiency` skill's reference adapts the ideas behind its
   `context-budget` and `strategic-compact` as a habit rather than a script.
+- **[Beluga](https://github.com/kayraucklnc/beluga)** (MIT). Its "Plan with Tasks" design gave the
+  plan features of `gnomonkit work plan`: milestones with pass criteria and a separate checker, a
+  scheduler that enforces blockers and limits, autonomy modes, and a rescue ladder after a restart.
+  Gnomonkit keeps GitHub as the only store and shares no code with it.
 
 ## Tools Gnomonkit works with
 

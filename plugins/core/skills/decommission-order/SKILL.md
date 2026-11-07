@@ -1,4 +1,5 @@
 ---
+name: decommission-order
 description: Activates when deleting a cloud resource or removing a feature (infrastructure, onboarding text, policy, feature list), or when a deploy fails on a binding to something cleaned up.
 ---
 

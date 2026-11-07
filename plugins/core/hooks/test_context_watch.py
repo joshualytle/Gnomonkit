@@ -7,6 +7,7 @@ the compaction count: quiet at one, speaking at max_compactions and once per fur
 subagent compactions ignored, and the incremental scan from a saved offset."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,9 @@ sys.path.insert(0, HERE)
 import context_watch as cw  # noqa: E402
 
 FAILS = []
+_FAKE_DIR = tempfile.mkdtemp(prefix="gk-cw-dispatch-")
+FAKE_DISPATCH = os.path.join(_FAKE_DIR, "dispatch.py")
+open(FAKE_DISPATCH, "w").close()
 
 
 def check(name, cond):
@@ -43,16 +47,37 @@ def clean_env(home, **extra):
     """No plugin option, GNOMONKIT_* setting or personal profile from the developer's own setup."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_PLUGIN_OPTION_", "GNOMONKIT_"))}
     env["GNOMONKIT_HOME"] = home
+    env["GNOMONKIT_DISPATCH_SCRIPT"] = FAKE_DISPATCH   # installed, whatever sits beside this plugin
     env.update(extra)
     return env
 
 
-def run(home, transcript, session="synthetic-session", budget=None):
+# What the owner must never be asked at the budget: to compact, or to start / open a session. Matched on
+# every agent-facing text and the user notice when session-dispatch is installed. The exception clause
+# ("may carry on into compaction") is allowed: it is not an ask.
+OWNER_ASKS = (
+    "ask the user to /compact", "tell the user they can run /compact", "you can /compact",
+    "they can /compact", "or start a fresh session", "start a fresh session from it",
+    "open a new session", "start a new session",
+)
+
+
+def asks_owner(text):
+    """The owner-asks in `text`, outside sentences that forbid them ("Never ask the user to ...")."""
+    low = re.sub(r"\bnever\b[^.]*\.", "", text.lower())
+    return [p for p in OWNER_ASKS if p.lower() in low]
+
+
+def run(home, transcript, session="synthetic-session", budget=None, dispatch=None, cwd=None):
     env = clean_env(home)
     if budget is not None:
         env["CLAUDE_PLUGIN_OPTION_CONTEXT_BUDGET"] = str(budget)
+    if dispatch is not None:
+        env["GNOMONKIT_DISPATCH_SCRIPT"] = dispatch
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": "next step",
                "transcript_path": transcript}
+    if cwd is not None:
+        payload["cwd"] = cwd
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
                        text=True, env=env)
     return r.returncode, r.stdout.strip()
@@ -68,16 +93,60 @@ with tempfile.TemporaryDirectory() as root:
     check("below budget stays quiet", code == 0 and out == "")
 
     write_transcript(tr, [user, turn(5, 120_000, 2_000), user, turn(10, 250_000, 5_000)])
-    code, out = run(home, tr)
+    proj = os.path.join(root, "demo-project")
+    code, out = run(home, tr, cwd=proj)
     check("crossing the budget speaks", code == 0 and out != "")
     if out:
         data = json.loads(out)
         ctx = data["hookSpecificOutput"]["additionalContext"]
+        sm = data.get("systemMessage", "")
         check("names the context and budget", "Context is at 255k tokens (budget 250k)" in ctx)
-        check("tells the user too", "systemMessage" in data and "/compact" in data["systemMessage"])
-        check("says to write the handoff first", "write the handoff" in ctx)
-        check("tells it to finish the step and offers a fresh session", "Finish the current step" in ctx
-              and "session-dispatch handoff" in ctx and "/compact" in ctx)
+        check("tells the user Claude hands off itself", "hand the work to a fresh session itself" in sm)
+        check("says to write the handoff first", "write the handoff" in ctx and "Finish the current step" in ctx)
+        check("gives the exact self-handoff line: this folder, retire this session",
+              "dispatch.py" in ctx and f'handoff "{proj}"' in ctx and "--retire synthetic-session" in ctx)
+        check("forbids asking the user to /compact or start a session",
+              "Never ask the user to /compact, or to start or open a session" in ctx)
+        check("writes down the one exception (a primary with running subs may compact)",
+              "primary whose running subs report to its name may carry on into compaction" in ctx)
+        check("no text asks the owner to compact or start a session", not asks_owner(ctx) and not asks_owner(sm))
+
+    code, out = run(os.path.join(root, "gk-nodispatch"), tr, dispatch="off")
+    check("without session-dispatch: still speaks", code == 0 and "255k" in out)
+    if out:
+        data = json.loads(out)
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        check("without session-dispatch: no retire line, says where the handoff is",
+              "--retire" not in ctx and "handoff is written and where" in ctx and "/compact" not in ctx)
+    fake = os.path.join(root, "mk", "interjector", "9.9.9", "skills", "session-dispatch")
+    os.makedirs(fake)
+    open(os.path.join(fake, "dispatch.py"), "w").close()
+    code, out = run(os.path.join(root, "gk-path"), tr, dispatch=os.path.join(fake, "dispatch.py"),
+                    session="")
+    check("GNOMONKIT_DISPATCH_SCRIPT names the script; a missing id gets a placeholder",
+          os.path.join("9.9.9", "skills") in out.replace("\\\\", "\\") and "--retire <your session id>" in out)
+    code, out = run(os.path.join(root, "gk-gone"), tr, dispatch=os.path.join(root, "nowhere.py"))
+    check("a GNOMONKIT_DISPATCH_SCRIPT that does not exist counts as not installed", "--retire" not in out)
+
+    # Detection without the setting: the plugin cache layout, <mk>/core/<v>/hooks beside <mk>/interjector/<v>.
+    import shutil
+    cache_hooks = os.path.join(root, "cache", "mk", "core", "1.0.0", "hooks")
+    os.makedirs(cache_hooks)
+    shutil.copy(HOOK, cache_hooks)
+    for v in ("1.2.0", "1.10.0"):
+        d = os.path.join(root, "cache", "mk", "interjector", v, "skills", "session-dispatch")
+        os.makedirs(d)
+        open(os.path.join(d, "dispatch.py"), "w").close()
+    e = clean_env(os.path.join(root, "gk-cache"))
+    del e["GNOMONKIT_DISPATCH_SCRIPT"]
+    r = subprocess.run([sys.executable, os.path.join(cache_hooks, "context_watch.py")], capture_output=True,
+                       text=True, env=e, input=json.dumps({"session_id": "s1", "transcript_path": tr}))
+    check("the cache layout is found, newest interjector version first",
+          os.path.join("interjector", "1.10.0") in r.stdout.replace("\\\\", "\\") and "--retire s1" in r.stdout)
+    shutil.rmtree(os.path.join(root, "cache", "mk", "interjector"))
+    r = subprocess.run([sys.executable, os.path.join(cache_hooks, "context_watch.py")], capture_output=True,
+                       text=True, env=e, input=json.dumps({"session_id": "s2", "transcript_path": tr}))
+    check("no interjector in the cache: not installed", "255k" in r.stdout and "--retire" not in r.stdout)
 
     write_transcript(tr, [user, turn(10, 300_000, 5_000)])
     code, out = run(home, tr)
@@ -203,10 +272,12 @@ with tempfile.TemporaryDirectory() as root:
         ctx = data["hookSpecificOutput"]["additionalContext"]
         check("agent is told to write the handoff via session-close",
               "compacted 2 times" in ctx and "core:session-close" in ctx)
+        check("and to hand off itself with --retire", "--retire compact-session" in ctx)
         sm = data.get("systemMessage", "")
-        check("user is told the manual /compact left, or a fresh session",
-              "compacted 2 times" in sm and "/compact (1 manual" in sm and "fresh session" in sm
-              and "forgetting" in sm)
+        check("user is told Claude hands off itself, not offered /compact",
+              "compacted 2 times" in sm and "itself" in sm and "/compact" not in sm)
+        check("no compaction text asks the owner to compact or start a session",
+              not asks_owner(ctx) and not asks_owner(sm))
     code, out = run_c(ch, ct)
     check("same count speaks only once", code == 0 and out == "")
 
@@ -236,8 +307,8 @@ with tempfile.TemporaryDirectory() as root:
     check("GNOMONKIT_MAX_COMPACTIONS is read too", r.returncode == 0 and "compacted 3 times" in r.stdout)
 
     code, out = run_c(os.path.join(root, "gk-c-m0"), ct, manual=0)
-    check("no manual allowance: a fresh session is recommended",
-          "compacted 3 times" in out and "/compact" not in out and "fresh session" in out)
+    check("no manual allowance: speaks, with the self-handoff",
+          "compacted 3 times" in out and "--retire" in out)
 
     # Manual compactions count against their own allowance, not against the automatic cap.
     mt = os.path.join(root, "manual.jsonl")
@@ -247,15 +318,15 @@ with tempfile.TemporaryDirectory() as root:
     mh = os.path.join(root, "gk-c-man2")
     write_transcript(mt, [user, boundary(), boundary(), small])
     code, out = run_c(mh, mt)
-    check("two automatic: the manual one is still offered", "/compact (1 manual" in out)
+    check("two automatic: speaks, and the user is not offered a /compact",
+          "compacted 2 times" in out and "/compact (" not in out)
     with open(mt, "a", encoding="utf-8") as fh:
         fh.write("\n".join([boundary(trigger="manual"), small]) + "\n")
     code, out = run_c(mh, mt)
-    check("after the manual one: a fresh session is recommended",
-          "compacted 3 times" in out and "/compact" not in out and "fresh session" in out)
+    check("after the manual one: speaks again", "compacted 3 times" in out and "--retire" in out)
     write_transcript(mt, [user, boundary(trigger="manual"), boundary(trigger="manual"), small])
     code, out = run_c(os.path.join(root, "gk-c-man3"), mt)
-    check("manual compactions past the allowance speak", "compacted 2 times" in out and "/compact" not in out)
+    check("manual compactions past the allowance speak", "compacted 2 times" in out and "--retire" in out)
 
     code, out = run_c(os.path.join(root, "gk-c-b0"), ct, budget_=0)
     check("budget 0 leaves the compaction count on", code == 0 and "compacted 3 times" in out)

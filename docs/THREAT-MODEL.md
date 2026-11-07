@@ -32,6 +32,10 @@ Every other core hook only adds context and never blocks. The interjector plugin
 refuse a call, but for workflow, not safety: one keeps a dispatched session out of `EnterWorktree`,
 another delivers a message the user sent mid-turn. Both fail open.
 
+A hook script Python can't open (an application-control tool refusing the plugin folder, say) is
+skipped: that hook guards nothing, and the session start says which file could not be opened. The
+alternative, Python's own exit 2, would block every tool call.
+
 ## What the interlock covers
 
 The interlock's scope is an explicit list (`DESTRUCTIVE` in

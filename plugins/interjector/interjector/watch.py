@@ -95,25 +95,53 @@ AUTO_STOP_EVERY_S = 300
 _DISPATCH = None
 
 
+def _dispatch():
+    global _DISPATCH
+    if _DISPATCH is None:
+        import importlib.util
+        path = Path(__file__).resolve().parents[1] / "skills" / "session-dispatch" / "dispatch.py"
+        spec = importlib.util.spec_from_file_location("ij_session_dispatch", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _DISPATCH = mod
+    return _DISPATCH
+
+
+def revive_after_restart() -> dict:
+    """session-dispatch's revive, once when the long-running watcher starts (usually at logon): resume the
+    background sessions dispatch started that a restart ended. Off with [dispatch] revive = false; never
+    raises into the loop."""
+    try:
+        return _dispatch().revive_sessions(hidden=True)
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on
+        return {}
+
+
 def auto_stop_finished() -> list:
     """session-dispatch's stop-finished: stop the subs it started that have finished (roles.finished).
     A no-op without records or with auto_stop off; never raises into the loop."""
-    global _DISPATCH
     try:
-        if _DISPATCH is None:
-            import importlib.util
-            path = Path(__file__).resolve().parents[1] / "skills" / "session-dispatch" / "dispatch.py"
-            spec = importlib.util.spec_from_file_location("ij_session_dispatch", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            _DISPATCH = mod
-        return _DISPATCH.stop_finished()
+        return _dispatch().stop_finished()
     except Exception:  # noqa: BLE001 - the watcher's other work goes on
         return []
 
 
+LEFTOVERS_EVERY_S = 6 * 3600
+
+
+def refresh_leftovers() -> dict:
+    """session-dispatch's dry sweep (no fetch, nothing changed), so the SessionStart nudge counts what is
+    left over now. Never raises into the loop."""
+    try:
+        return _dispatch().refresh_leftovers()
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on
+        return {}
+
+
 def run(session: str | None = None, once: bool = False, interval: float = 5.0) -> int:
-    last_prune = last_auto = 0.0
+    last_prune = last_auto = last_left = 0.0
+    if not session and not once:
+        revive_after_restart()
     while True:
         if time.time() - last_prune > 3600:
             prune()
@@ -122,6 +150,9 @@ def run(session: str | None = None, once: bool = False, interval: float = 5.0) -
         if not session and not once and time.time() - last_auto >= AUTO_STOP_EVERY_S:
             auto_stop_finished()
             last_auto = time.time()
+        if not session and not once and time.time() - last_left >= LEFTOVERS_EVERY_S:
+            refresh_leftovers()
+            last_left = time.time()
         for sid in [session] if session else _active_sessions():
             check_session(sid)
         if once:

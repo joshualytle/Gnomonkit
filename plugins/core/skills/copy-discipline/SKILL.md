@@ -1,4 +1,5 @@
 ---
+name: copy-discipline
 description: Activates when writing or editing user-facing copy (headlines, blurbs, product text, release notes) or typing the same sentence, address or URL into a second file.
 ---
 

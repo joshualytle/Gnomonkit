@@ -1,4 +1,5 @@
 ---
+name: long-form-layout
 description: Activates when building or restyling long-form pages (post, article, docs, changelog, legal), reusing a prose class for new content, or when a page is called bland or a wall of text.
 ---
 

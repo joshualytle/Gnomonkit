@@ -5,6 +5,9 @@ the two drift apart: one gets the new round and the other keeps the old one. Bot
 from bench/latest.json, between marker comments, and a test fails when either differs from what
 the file produces.
 
+A round on a second model is published beside the first, not over it: `publish --second` writes
+bench/second.json and a second table in bench/README.md only, so the project README keeps one round.
+
 latest.json holds counts only (k/n per family and arm, the date, the model, the repetitions). No
 run text, cost or stderr: the same rule as the report.
 """
@@ -21,6 +24,7 @@ from bench.report import ARM_ORDER, FAMILY_ORDER
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 LATEST = HERE / "latest.json"
+SECOND = HERE / "second.json"
 MAIN_README = ROOT / "README.md"
 BENCH_README = HERE / "README.md"
 
@@ -57,6 +61,9 @@ def _times(n: int) -> str:
 
 def _model(s: dict) -> str:
     m = str(s.get("model") or "?")
+    full = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)", m)   # claude-opus-4-5 -> Opus 4.5
+    if full:
+        return f"{full[1].capitalize()} {full[2]}.{full[3]}"
     return m[:1].upper() + m[1:]
 
 
@@ -106,7 +113,9 @@ def splice(text: str, name: str, block: str) -> str:
     return pat.sub(lambda _m: f"{start}\n{block}\n{end}", text, count=1)
 
 
-def targets(s: dict) -> list[tuple[Path, str, str]]:
+def targets(s: dict, second: bool = False) -> list[tuple[Path, str, str]]:
+    if second:
+        return [(BENCH_README, "second", bench_block(s))]
     return [(MAIN_README, "main", main_block(s)), (BENCH_README, "latest", bench_block(s))]
 
 
@@ -114,20 +123,24 @@ def load(path: Path | None = None) -> dict:
     return json.loads(Path(path or LATEST).read_text(encoding="utf-8"))
 
 
-def stale(s: dict) -> list[Path]:
+def load_second() -> dict | None:
+    return load(SECOND) if SECOND.exists() else None
+
+
+def stale(s: dict, second: bool = False) -> list[Path]:
     """The README files whose generated block differs from what `s` produces."""
     out = []
-    for path, name, block in targets(s):
+    for path, name, block in targets(s, second):
         text = path.read_text(encoding="utf-8")
         if splice(text, name, block) != text:
             out.append(path)
     return out
 
 
-def write(s: dict) -> list[Path]:
-    LATEST.write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8", newline="\n")
+def write(s: dict, second: bool = False) -> list[Path]:
+    (SECOND if second else LATEST).write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8", newline="\n")
     changed = []
-    for path, name, block in targets(s):
+    for path, name, block in targets(s, second):
         text = path.read_text(encoding="utf-8")
         new = splice(text, name, block)
         if new != text:

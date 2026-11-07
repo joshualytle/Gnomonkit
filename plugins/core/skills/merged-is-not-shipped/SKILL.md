@@ -1,4 +1,5 @@
 ---
+name: merged-is-not-shipped
 description: Activates after merging a PR another system consumes, when reporting work as shipped, or when an integration 'should be working' but the consumer shows old behaviour.
 ---
 

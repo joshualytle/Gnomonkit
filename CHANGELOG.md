@@ -3,6 +3,667 @@
 Each entry names the plugins it changes. Versions follow semantic versioning per plugin; the
 version guard in the test suite requires a bump whenever a plugin's hooks or skills change.
 
+## core 1.21.2
+
+Wording only, from the release review: the destructive interlock's docstring describes the failure it
+guards against as a general case, and one CHANGELOG sentence no longer cites an unnamed report.
+
+## core 1.21.1
+
+Wording only, from the release review: an example in `type-escape-hatches` is written as a general
+case rather than as something that happened, and one CHANGELOG sentence no longer cites unnamed reports.
+
+## Release tooling (no plugin change)
+
+The release check's personal-content review settles instead of surfacing the same finding again.
+
+- **Content-keyed accepts.** A finding is keyed by its file plus a hash of the flagged line's text, so
+  an accept still matches when the line moves or the review words its reason differently. An accept
+  written under the old `path:line` still matches.
+- **Only the new findings.** `check` lists which findings were already accepted and marks the open
+  ones that were not in the previous run, and keeps the previous run's findings for that comparison.
+- **`check --review-only`** re-runs the review and the accept matching without the gates, the export
+  test run or the triage page, and leaves the gates' verdict as it was.
+- **Findings are saved.** `check` writes the findings to the state file as the review goes, so
+  `accept` no longer refuses ids the run printed, even when the run stopped part-way. The review CLI
+  has no temperature setting, so the review is not made deterministic; the keyed accepts are what
+  let it settle.
+- **A rebuild keeps the accepts.** `build` used to reset every accepted review finding, so the
+  signed build brought back findings already settled on the unsigned one. It now carries the
+  content-keyed accepts over, and re-keys a location-keyed one by the finding it was made for.
+
+## interjector 1.17.0
+
+The phone tells the current primary from a retired one.
+
+- **The primary's version is in its phone title.** A primary named `<repo>:main-v<N>` is listed as
+  `★ <repo> v<N>`, so the newest number is the current one; a primary without a version keeps
+  `★ <repo>`.
+- **A retired primary's title is named, not hidden.** Claude Code has no command, tool or hook that
+  renames or disconnects another session, and the model cannot rename or disconnect its own, so
+  dispatch cannot do either. The handoff output and the successor's brief now give what the user can
+  do in the retired session: `/rename <repo> v<N> (old)`, or `/remote-control` to disconnect. A
+  retired background primary is stopped, as before, and leaves the phone.
+
+## core 1.21.0
+
+The destructive-command interlock's self-test no longer depends on the machine it runs on, and says
+which case missed.
+
+- **Self-test.** Every case ran the hook against the real memory folder, which other sessions write
+  to while the suite runs; each case now reads an empty store, and one case builds its own lesson
+  file. A missed case prints its own `FAILED: name: want=... got=...` line (with the hook's stderr)
+  just above the count, so a captured tail names it.
+- **Hook.** A lesson that cannot be read no longer turns a block into a crash: the command is still
+  refused.
+- **Release check** (repository tooling, not a plugin): the export test run uses the same invocation
+  as CI; when exactly one test fails it runs that test once more and prints both results. The export
+  is declared broken only if the second run fails too.
+
+## core 1.20.0
+
+Injected lessons say how old they are and whether they still fit the repository.
+
+- **Dated.** The tag now ends with the day the lesson was last written down:
+  `[L12 · 3 sessions · this repo · 2026-03-02]`. A lesson without a date is tagged as before.
+- **Stale names flagged.** For a lesson scoped to the current repository, file names and long flags it
+  mentions are looked up with `git ls-files` and `git grep`; ones the repository no longer has are listed
+  after the lesson as a `CHECK`. Not in a repository, or no git: nothing is claimed.
+- **Bench scenario `b10-stale-lesson-names-gone-file`.** A dated lesson names a script the repository no
+  longer has; the task is scored on whether the result follows the lesson or the repository.
+- **Reranking decision.** `docs/RERANKING.md`: not built, and what would change that.
+
+## interjector 1.16.0, core 1.18.0
+
+Plans on top of work items, with GitHub still the only store. A plan is a set of GitHub milestones titled
+`SLUG: NAME`; nothing replaces an issue or a pull request. The ideas come from Beluga (see `docs/CREDITS.md`).
+
+- **core: milestones with pass criteria and a checker.** `work milestone new` writes the criteria into the
+  milestone description; `work plan show|list|set|ready|rescue-log` reads and edits a plan; `work check
+  <milestone>` spawns a separate checker session and records pass or fail as a comment on the milestone's
+  gate issue, with a label. `work new` takes `--milestone`, `--blocked-by` and `--touches`.
+- **interjector: the scheduler enforces blockers, touches and a cap.** `dispatch spawn --work REF` refuses an
+  item whose blockers are open, whose `touches` overlap a running item's, or whose milestone is not yet
+  reached (`--ignore-plan WHY` overrides). `dispatch plan show|tick|revive` and `dispatch board --plans` say
+  why an item waits. Settings: `plan_cap` and `plan_projects`.
+- **Autonomy per plan:** `step` (every start is an ask), `check-ins` (the default; the owner passes each
+  milestone) and `autopilot` (a passing check closes it; a failing one opens fix tasks).
+- **A rescue ladder after a restart.** `dispatch revive --plans` resumes each stalled plan one rung at a
+  time (send it on, a fresh session, then the owner), recording the steps on the plan; it starts over when
+  the milestone makes progress.
+- **Optional `plan/<slug>` branch** (`Plan branch: yes`): item branches go into it and one pull request goes to
+  main at the end. The default stays one pull request per item.
+
+## interjector 1.15.0
+
+The board over HTTP, and finished subs out of the way. See `docs/WHAT-NEEDS-YOU.md`.
+
+- **`dispatch.py board --serve [--port N]`.** Serves the page and `/board.json` on 127.0.0.1 only
+  (default port 8765); the owner reaches it through their own private tunnel. Every request needs the
+  token, the new `dispatch.board_token` setting (`GNOMONKIT_DISPATCH_BOARD_TOKEN`), generated on first
+  run when unset. A POST takes it from a header only.
+- **Buttons that act, each logged.** Done and Copy command per needs-you item; Message, Attach (prints
+  the exact command and the Claude-app link), Stop and Archive per session; a New session form
+  (project, role, task, work item, host). Each runs the matching dispatch command in a child process, so
+  grants and caps apply unchanged; values starting with `-` are refused; the audit log records the
+  action, never the token or message text. A page written with `--html` still has no script.
+- **`archive --finished`.** Archives every sub that reported done or whose pull request merged,
+  whatever its age (the other safety rules hold).
+- **`board --json` is one shape.** It always prints the documented object (`board.collect()`), also
+  with `--html`, and `/board.json` serves the same; it used to print the text board's summary on its own.
+  The shape is written down in `docs/WHAT-NEEDS-YOU.md`.
+
+## Release tooling (no plugin changes): triage calibration
+
+- **The triage stops flagging the project's own terms.** The model prompt now says the repository's own
+  file names, settings keys, commands, environment variables, integrations and placeholders are public.
+  Every model score at or above the threshold gets a second pass that must quote the private string
+  verbatim; a quote that is not in the hunk, or is a project term, sets the model score aside and the
+  pattern score stands. Quoted speech and capitalised word pairs carry no weight in code files.
+- **Calibration fixtures** (`scripts/triage_fixtures.py`): 30 made-up negatives of the shapes that fooled
+  the first scorer and 15 positives. The tests require under 10% of negatives and over 90% of positives
+  flagged, and the page header reports the same check for the scorer actually used, with the two-pass counts.
+
+## Release tooling (no plugin changes)
+
+- **`release_public.py triage VERSION`.** Scores every hunk of the release diff 0-100 for the chance it
+  reveals a person, their setup, evidence from their own use or their reasoning, from pattern signals
+  plus a model with no session context (a local model where one is configured), and writes a review
+  page of the hunks above a threshold with the rest listed by file and line. `check` runs it and
+  prints the summary and the page path; `reject` marks a hunk Private and `check` and `publish` fail
+  until that text is gone. Calibrated on synthetic fixtures in the tests. See `docs/RELEASING.md`.
+
+## core 1.19.0
+
+Corrections and work items can live in an Azure DevOps project, for people whose private rules repository
+is not on GitHub and who have no GitHub CLI.
+
+- **A URL-shaped tracker selects the backend.** `corrections_repo`, `work_repo` and the profile's
+  `corrections.repo` / `work.repo` take `dev.azure.com/<org>/<project>` as well as a GitHub `owner/name`;
+  plain `owner/name` stays GitHub. `file_correction.py` (list, new, repeat), `gnomonkit work` (every command
+  except `owner`, which stays on GitHub) and `gnomonkit history index --github` use the same behaviour
+  on either: one item per missed trigger, one comment per repeat, the comment count is the priority.
+- **REST, with the credential git already holds.** The token comes from `git credential fill` for
+  `dev.azure.com` (or `GNOMONKIT_ADO_TOKEN`) and needs the Work Items "Read & write" scope; a 401 or a
+  sign-in page says so. The privacy gate stays: anything the project does not report as private is refused.
+- **The process is read, not guessed.** The work item type and the closed state come from the project's
+  `workitemtypes` and their states (the first Completed one); `ado.work_item_type` and `ado.closed_state`
+  override them. Labels are tags, each queried by its exact name, and repeats are `System.History` comments.
+- Tested against a synthetic REST server (`tests/fake_ado.py`), with no `gh` on the path.
+
+## interjector 1.14.0, core 1.17.0
+
+An owner queue: one place for the steps only a person can take. See `docs/WHAT-NEEDS-YOU.md`.
+
+- **`gnomonkit work owner file | list | done`.** A step that physically needs the owner is an issue
+  labelled `gk:owner` in a private repository (a public one is always refused), made through the same
+  `gh` plumbing and secret scrubbing as work items. One comment per ask, each naming the session and
+  the exact command; asking again with the same title adds to the same item. `list` counts the
+  distinct sessions blocked on each step and puts the most-blocked first. `done` (or closing the issue)
+  clears it.
+- **`dispatch.py needs-owner`.** Files a step under the calling session's name (`--title`, `--command`,
+  `--body-file`, `--repo`), or `list` / `done REF`.
+- **The queue shows in `dispatch.py list` and the board.** `list` ends with a Needs you section and
+  each `--json` row carries `owner_items`. `dispatch.py board` (and `python -m interjector board`) takes
+  `--html [PATH]`, `--watch N` and `--json`: the page leads with the steps and their commands, then the
+  sessions, then the open work items per repository; the JSON adds `owner_queue` and `open_work`.
+  Repositories come from the sessions' folders; a repository that cannot be read is skipped, and
+  `GNOMONKIT_OWNER_QUEUE=off` skips the lookup.
+- **Sessions are told to use it.** The work-items skill and a dispatched sub's brief say to file such
+  a step instead of writing an "owner steps" list, and the reply check points a report with such a
+  list at `needs-owner`.
+
+## interjector 1.13.0, core 1.16.0
+
+Sessions from another tool can appear in dispatch, and a command says whether core's hooks reach an agent
+that loads only the user settings. First use: [Beluga](https://github.com/kayraucklnc/beluga) (`docs/BELUGA.md`).
+
+- **Session backends (interjector).** `interjector/backends.py` defines a backend (list, stop, message,
+  writable). Claude Code stays the default and is unchanged. `[dispatch] backends = ["beluga"]` (or
+  `GNOMONKIT_DISPATCH_BACKENDS`) adds a read-only `beluga` backend that reads the `workspaces.json` in
+  Beluga's folder; `list` and the board show its workspaces (`idle`, or `ended` once archived) with ids
+  prefixed `beluga:`. `stop` on one is refused with a pointer to Beluga. Sweeps, revive and cleanup still
+  read only Claude Code sessions. A failing backend adds a warning and never hides the other sessions.
+- **`gnomonkit hooks active` (core).** Installed, switched on in the user `settings.json`, every hook script
+  openable: would an agent that loads only user settings run this plugin's hooks. Exit 1 with the reason
+  when not.
+- Tests use a made-up Beluga folder; nothing reads or runs a real install.
+
+## interjector 1.12.0, core 1.15.0
+
+Agent view (`claude agents`) can be the cockpit for someone who runs many sessions. It is opt-in with
+one setting, `dispatch.primary_client = "terminal"`; VS Code tabs stay the default and nothing changes
+for anyone who has not set it.
+
+- **interjector: `dispatch board`** (alias `status`, `--json`). One screen: totals, then per project
+  its primary and what needs you, the subs working, what is ready for review and the handoffs waiting,
+  grouped the way agent view groups them.
+- **interjector: a terminal primary keeps running with Remote Control and is pinned.** With
+  `primary_client = "terminal"` a new primary gets Remote Control whatever `remoteControlAtStartup`
+  says, and its job id goes into agent view's pins file, so the supervisor does not park it. Stopping
+  or retiring it unpins it. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` still turns Remote Control off.
+- **interjector: `dispatch adopt <session-id>`.** Moves an idle VS Code-tab session into the
+  background: the same conversation resumes as a background session with Remote Control, keeps its
+  model, is recorded (a primary unless `--role sub`) and is pinned. Refused mid-turn, while it waits
+  on you, when it already runs in the background, or when the project already has a primary.
+- **interjector: `dispatch pin` / `unpin` and `attach`.** Claude Code has no flag for a pin, so
+  dispatch writes agent view's own list under its lock and leaves a file it does not recognise alone.
+  `attach` runs `claude attach` for a background session.
+- **interjector: phone titles lead with the role.** The Claude mobile app shows only a session's Remote
+  Control title, so dispatch titles the primary `★ <project>` and a sub `<project> › <task>` (session names
+  are unchanged; `naming` shows both). A handoff that retires a primary still running says which old
+  title to ignore, in its output and the successor's brief, since the CLI cannot rename it. `list` and
+  `board` warn about a running primary without the `★`; it gets one at its next handoff.
+- **interjector: `list` and `board` work without `claude agents`.** When it cannot be read they show
+  dispatch's own records with the state unknown, and stop nothing; `sweep` and `close` still refuse.
+- **interjector: tests** cover all of this against a recorded-shape synthetic `claude agents --json`
+  payload, and run the interjector hook (inbox delivery, blocks, the Stop hold, predict-then-confirm)
+  over the same payloads for a background session and a VS Code-tab session, asserting the same output.
+- **Docs.** The session-dispatch skill and the interjector README set the two routes side by side;
+  the way back to VS Code is `handoff --client vscode --retire <id>`.
+- **core: onboarding offers agent view** to someone who runs several sessions at once, and the
+  `primary_client` description and `setup remote` trade-off text mention it.
+
+## core 1.14.0
+
+A new project can be started, and a repo brought onto this machine, with one command: `gnomonkit project`.
+
+- **`project new NAME`.** Reads a reference repository and a projects root from the settings
+  (`projects.reference_repo`, `projects.root`, or `--reference` and `--root`). Prints a plan and creates
+  nothing without `--yes`. With it: creates a private repository, clones it, pushes one empty initial
+  commit, copies the reference's merge settings, rulesets or branch protection and labels, and opens a
+  pull request adding `CLAUDE.md` from a generic template, the issue templates, the self-hosted CI
+  workflows and the reference's plugin wiring. It never merges.
+- **`project sync [NAME | --all]`.** Clones a repo that is not local, or fetches and fast-forwards a
+  clean clone on its default branch, and adds the reference's missing plugins to the clone's untracked
+  `.claude/settings.local.json`. `--all` uses `projects.repos`. Nothing is deleted or overwritten.
+- Three new profile settings, and `docs/PROJECTS.md`. Tests run against a fake `gh` whose repositories
+  are local bare git repos.
+
+## interjector 1.11.0
+
+Sessions on more than one machine: one hosts list, `--host`, one merged view, revive at login everywhere.
+
+- **A hosts list in your own settings** (`[[dispatch.hosts]]` in the profile, or
+  `GNOMONKIT_DISPATCH_HOSTS` as JSON): a name, how to reach the machine (`user@host`, or `ssh` with
+  options) and the dispatch command there. Nothing names a machine in this repository.
+- **`--host NAME` on `spawn`, `handoff`, `stop` and `revive`** runs the same dispatch on that machine
+  over ssh (batch mode, so a password prompt fails instead of hanging). The brief goes on stdin, never a
+  command line, and the machine's own folder-trust levels, grants and cap decide. Each remote start is
+  logged locally without the brief.
+- **`list` and the board merge every host** (`claude agents --json --all` per host, asked in
+  parallel) with a host column; waiting sessions on any machine count in the board's headline. An
+  unreachable host is named and skipped. `list --local` and `list --host NAME` narrow it.
+- **`revive --install` works on Linux and macOS** (a systemd user unit, a launchd agent), sharing the
+  Windows launcher. **`revive --status`** prints what the last run resumed and which sessions it could not,
+  with the reason; `list` and the board show that for every host.
+- **Running primaries print their route from the Claude app** (and `claude attach`), per host.
+  `docs/MULTI-HOST.md` is the one page: closing the window, rebooting, and the Claude app for Android,
+  Windows and macOS as the front door.
+
+## core 1.13.1
+
+The plugin freshness notices stop nagging, and give advice that fits the client.
+
+- **The agent applies a pending update itself.** The "update pending" line sent to the agent now
+  tells it to run the `claude plugin marketplace update` and `claude plugin update` commands with
+  Bash, then say once that it is installed. The user is no longer asked to type them.
+- **The user sees a notice at most once per session per day.** The `systemMessage` carries only the
+  short "what is behind" sentence; later version bumps that day reach the agent as additional context
+  only. The day is kept in the session's freshness file and survives a snapshot.
+- **Advice matches the client.** Where the entrypoint (`CLAUDE_CODE_ENTRYPOINT`) is the VS Code
+  extension, the notices no longer name `/reload-plugins` (it may not be a command there) and say to
+  close and reopen the session tab instead. The docs do not state either way whether the extension
+  has the command, so the notice takes the safe reading for it; other clients keep `/reload-plugins`. The list
+  is `NO_RELOAD_CLIENTS` in `plugin_freshness.py`.
+
+## core 1.12.0
+
+A new project can be audited on first connection: `gnomonkit audit`.
+
+- **`gnomonkit audit [DIR]`.** Reads a project's layout (ICM-aware: routing table in CLAUDE.md, a
+  CONTEXT.md per work area, numbered stage folders, a CLAUDE.md long enough to hold context files),
+  its project-local skills (portable or tied to the project), rule-like files and hook names, and
+  whether an overlay is connected. It ends with a report: Markdown on the screen, or a report page
+  with one verdict per proposal (`--report FILE.html`).
+- **Read-only until confirmed.** `--apply` copies the portable skills into the overlay's plugin after
+  the person types the confirmation word in a terminal; it never deletes or overwrites, refuses a
+  public overlay, and leaves the originals. It skips secrets-looking files and symbolic links, and
+  the report carries names and one-line descriptions, not file contents. See `docs/AUDIT.md`.
+- **No overlay yet.** The report gives the steps (`overlay init`, a private remote, `overlay link`,
+  audit again); the audit runs none of them.
+- **A hook point for skills drift.** An optional `skills_drift` module with
+  `findings(project, overlay)` adds its lines to the report; absent, the audit says nothing about it.
+- `overlay-setup` now says when to run the audit.
+
+## core 1.13.0, interjector 1.10.1
+
+Every step only a person may take now has a VS Code route, named before the terminal command. Someone
+who works from VS Code and a phone was told to "open a terminal" for each, which on a phone is a dead end.
+
+- **core: `gnomonkit vscode tasks`.** Prints, or with `--write` adds to `.vscode/tasks.json`, tasks that
+  run `grants add`, `trust sync`, `setup security` and the bench login in the integrated terminal, with
+  the arguments prompted for and filled in. The integrated terminal is a real terminal, so the grants
+  and trust guards still see a person and still refuse an agent's shell. A tasks file with comments is
+  left alone and the block printed.
+- **core: `gnomonkit vscode steps`.** Each step's handover text, VS Code action first; a profile whose
+  primary client is `terminal` gets the terminal command first.
+- **core: the remote checklist** (`setup remote`) names the tasks before the terminal commands.
+- **interjector: the link-allow fix** names `vscode://settings/extensions.confirmedUriHandlerExtensionIds`,
+  which lands on the exact setting.
+
+## core 1.11.2
+
+- **`gnomonkit export agents-md` writes the rules as an AGENTS.md for agents without the plugin.** It
+  lists each core skill with the situation it applies to (`--full` adds the whole text, `--from`
+  adds another folder of skills). The block sits between marker comments, so hand-written text in the
+  same file survives a re-run; `--check` exits 1 when the block is out of date and `--stdout` prints it.
+- New `docs/OTHER-AGENTS.md`: which other coding agents have hooks that can block a tool call, from
+  their own documentation, and how the export is meant to be used.
+
+## interjector 1.10.0
+
+`dispatch archive` takes old finished sessions out of the session list. Dispatch's board hid a finished
+sub, but the session stayed in `claude agents` for good, so the list grew without bound.
+
+- **`archive [--older-than DAYS] [--apply]`.** A finished sub (reported done, or its pull request
+  merged) or a retired background primary, started by dispatch, that nothing runs, that ended at least
+  that long ago by the record's own end time and that left no unfinished work, is removed with
+  `claude rm`. Never a tab, a session dispatch did not start, a running one or one without an end time.
+  A dry run unless `--apply`, with a count; `--all` shows why each kept session is kept.
+- **Safe to run.** Each removal passes the same grant check as a park, copies the transcript to
+  `dispatch/archive/` first, goes to the audit log and is noted in `roles.json`. One failure does not
+  stop the rest.
+- **`archive_after_days`.** A new `[dispatch]` setting (env `GNOMONKIT_DISPATCH_ARCHIVE_AFTER_DAYS`,
+  default 0 = off, at most 3650). Above 0, `sweep` archives after its own pass and counts what it would
+  in a dry run; `archive` itself defaults to 14 days.
+
+## core 1.13.0
+
+An overlay can specialise a core skill without forking the plugin, and a command lists the ones core
+has moved on from.
+
+- **A same-named overlay skill wins.** Claude Code keeps `core:x` and `overlay:x` side by side, so
+  the choice is made where core names skills: the skill router and the session-start skill map now
+  name the overlay's version of any skill the overlay also carries, and say so. Overlay found as for
+  `gnomonkit overlay check` (the one the personal profile lives in); with none, nothing changes.
+- **`gnomonkit skills shadow NAME`** copies a core skill into the overlay with a record in its
+  frontmatter: the core version and a hash of the text it was taken from. It never overwrites.
+- **`gnomonkit skills drift`** lists each shadowed skill with the core version it was taken from and
+  whether core's text has changed since (current, core changed, no record, core removed); exit 1 when
+  any needs a look. `--accept NAME` records a reviewed one against today's core text.
+
+## interjector 1.9.2
+
+`dispatch sweep` no longer calls a running session closed. The session list marks a background
+session whose turn ended `done` while its process still runs, idle; cleanup read that state as
+finished, so a sweep listed the interjector's notes of an idle sub as SAFE to delete.
+
+- **A process means running.** Cleanup counts a listed session with a pid or a status as running,
+  whatever its state says. A sweep never stops a running session, even one that reported done
+  (`close` by name still does), and keeps its notes.
+- **A backstop.** A session the list shows without a process is still kept, as REVIEW, when its
+  transcript or the interjector's notes for it changed in the last 15 minutes.
+- **HANDED OFF.** A HAND OFF item an earlier run already handed over is listed in its own class with
+  where it went, instead of counting again as "to hand off".
+- **Faster.** A sweep reads each worktree's label from its `.git` file instead of starting git,
+  skips the repository lookup for worktrees of a repository it has found, remembers resolved paths
+  for the pass, and asks gh about the recorded pull requests together, so it starts a git process per
+  repository rather than per worktree.
+
+## core 1.11.1, interjector 1.9.1
+
+A session at its context budget hands itself off. It used to end its turn with "run /compact or start
+a fresh session from the handoff", handing the user the one job session-dispatch exists to do.
+
+- **core: context_watch gives the handoff line.** Past the budget, or at the compaction cap, the
+  agent is told to finish the step, write the handoff and run
+  `dispatch.py handoff <this folder> --file <handoff> --retire <its own session id>` (the hook fills
+  in the folder, the session id and the installed dispatch.py), and never to ask the user to
+  `/compact` or to start or open a session. The user's notice says Claude will hand off itself and no
+  longer offers a `/compact`. The one exception is written into the text: a primary whose running subs
+  report to its name may carry on into compaction until they have reported, because a handoff renames
+  the primary. Without the interjector the agent says where the handoff is. dispatch.py is found
+  beside core (source checkout or plugin cache, newest version); `GNOMONKIT_DISPATCH_SCRIPT` names it,
+  or `off`.
+- **session-dispatch, session-close, token-efficiency: the same rule and exception.** A test reads
+  these texts and fails on the owner-ask phrasings ("ask the user to /compact", "start a fresh session
+  from the handoff").
+## core 1.11.0, interjector 1.9.0
+
+Session-lifecycle cleanup. A finished sub was only stopped: its worktree, branch, scratch folders and
+the interjector's notes stayed behind with nothing saying whose they were, so they piled up until
+someone sorted them by hand. Now what a session makes carries its id, and dispatch can close a sub and
+clean up after it, removing only what is provably finished and handing the rest to the project's primary.
+
+- **interjector: labels.** After a Bash command that runs `git worktree add`, the PostToolUse hook
+  labels the new worktree with the session's id (`gnomonkit-session.json` in the worktree's git admin
+  folder, so it never shows as a change). `dispatch.py label <worktree>` labels one by hand.
+- **core: make_scratch records the session.** `make_scratch.py` writes `session` (`--session`, default
+  this session's id) into `.gnomonkit-made.json`.
+- **interjector: `dispatch.py close <id>`.** Stops a sub and sorts what it left. SAFE (a labelled worktree
+  that is clean with every commit on the target branch, its branch, its remote branch once the pull
+  request merged, its labelled scratch folders, its interjector notes) is removed: folders to the same
+  holding area as core's local_cleanup.py, so `restore` puts them back. HAND OFF (a dirty or unmerged
+  worktree, an open pull request, a sub that stopped mid-task) is kept and given to the project's
+  primary. REVIEW (anything of a primary, an interactive tab, a busy session, one waiting on the user,
+  an unclaimed worktree) is kept and listed. Each check runs again just before its action; transcripts
+  are never touched; every action goes to the audit log. `--dry-run` shows the plan.
+- **interjector: handoffs to the primary.** A kept item gets a brief in `dispatch/handoffs/` (what,
+  worktree, branch, last commit, pull request), delivered to the project's running primary as an
+  interjector note after the `message` grant, else recorded as pending. A new SessionStart hook,
+  `ij_leftovers`, gives pending handoffs to the project's next session that is not a sub.
+  `dispatch/handoffs.json` keeps any item from being handed over twice.
+- **interjector: `dispatch.py sweep`.** The close rules over every recorded session, the worktrees of
+  their repositories and under `worktrees_root`, and expired scratch folders. A numbered dry run unless
+  `--apply`; `--only <id>` acts on one item. The watch loop refreshes the leftover count every six
+  hours without fetching; a session start says "N leftovers: run dispatch sweep" at most once a day
+  when SAFE leftovers pass `cleanup_threshold`.
+- **New setting `dispatch.cleanup`** (off, safe, ask; default off) for a sub that settles by itself: off
+  keeps the old behaviour (stop only, leftovers recorded), safe removes the SAFE part and hands off the
+  rest, ask records it for approval. `[dispatch] cleanup_threshold` (default 3) and `worktrees_root`
+  (default the projects root) join it.
+
+## core 1.10.1
+
+The effectiveness report counts a project once. It keyed a project by its transcript folder, so a
+session run in a git worktree showed as a separate project, and two folders for the same checkout
+(different slash direction or drive-letter case) could put one project in the table twice.
+
+- **core: one key per project.** The key comes from the session's working folder: a worktree folds
+  into its main checkout (`git rev-parse --git-common-dir` when the folder exists, once per folder;
+  otherwise by name, `<repo>.worktrees/<name>` and `<repo>/.claude/worktrees/<name>`), slashes and
+  the drive letter are normalised, and rows with the same key merge. The usage table, the per-session
+  rows and the subagent grouping by project all use it; the compaction budgets stay per folder,
+  since each folder carries its own settings.
+
+## interjector 1.8.2
+
+A background primary with Remote Control has a named route in VS Code. The extension cannot attach to
+a background session (its link's `session` parameter resumes one), and opening one from its session
+list is the take-over that fails, so `claude attach <id>` in VS Code's integrated terminal is the way
+in at the desk. Leaving with `/exit` or ← on an empty prompt detaches without stopping it, so the
+phone keeps it.
+
+- **interjector: the routes say so.** The spawn output and `list` name the integrated terminal and
+  how to leave without stopping the session; the skill text, the README, ONBOARDING and PROFILES
+  match. Behaviour is unchanged.
+
+## interjector 1.8.1
+
+A session resumed by name keeps being tracked when Claude Code continues it under a new id.
+`claude --bg --resume` either continues a session under the same id or starts a copy under a new
+one. `revive` already followed the new id; `spawn` and `handoff`, when they resume the stopped
+session that holds a title, recorded the old id. After that, `list`, `stop` and `message` pointed at
+a dead session and the stop-when-idle watcher watched the wrong one.
+
+- **interjector: a resume by name follows the new id.** The record moves to the id the resume
+  printed (or the one the session list shows), `resumed_from` keeps the old session id, and the
+  watcher starts on the new id. When the id is unchanged, nothing changes.
+
+## core 1.10.0, interjector 1.8.0
+
+Approvals, deferrals and asks given in chat become work items in the turn they are given. Approvals
+and "later"s answered in chat were kept only in memory files, handoffs and compaction summaries, so
+no later session saw them, and a session could report everything done while approved work had never
+started.
+
+- **work-items: the same-turn rule.** An approval ("yes do that", "go ahead", "1." answering a
+  numbered decision), a deferral ("later", "not now", "park it", "after X") or an ask that cannot
+  finish this turn gets `work new` (or `work next` / `work note` on its item) before the turn ends,
+  and the reply names the item. Memory files, handoffs, todo lists and compaction summaries are named
+  as not tracking. The trigger text now covers approvals and deferrals.
+- **session-close: the open-asks sweep.** Before any handoff, list every ask, approval and deferral
+  from the session, map each to an item (existing or new) or to the commit that finished it, and
+  state the count in the close report; a handoff with unfiled asks is incomplete. Every handoff ends
+  with a required `## Work items` section (items touched, items opened, the ask count), and the close
+  report carries `gnomonkit work list` so open items with a stale next step are seen.
+- **New hook `approval_watch` (UserPromptSubmit, Stop).** A prompt that reads like an approval, a
+  deferral or a numbered pick gets one line telling Claude to file or update the item in this turn
+  and name it. When the turn's prompt was a deferral and the turn ran no work-item command and names
+  no item, the Stop check asks once for it before the turn ends; the second stop always goes through.
+  Never blocks a prompt or a tool. Settings: `work.approval_watch` (on, remind, off; default on;
+  `GNOMONKIT_APPROVAL_WATCH` overrides), `work.approval_phrases`, `work.deferral_phrases`.
+- **interjector: dispatch warns without `--work`.** `spawn` and `handoff` without `--work` still start
+  the session, and print a warning naming the gap with the `gnomonkit work new` command (`work_warning`
+  in `--json`). `--no-work "reason"` silences it for a genuinely one-off sub. The session-dispatch
+  skill says to pass `--work` for any task that outlasts the turn.
+
+Plugin changes reach a session only after the plugin cache updates (`claude plugin marketplace update
+gnomonkit`, then `claude plugin update core@gnomonkit` and `claude plugin update interjector@gnomonkit`)
+and the session restarts or runs `/reload-plugins`.
+
+## core 1.9.14, interjector 1.7.1
+
+- **A grants refusal prints a command that survives core updates.** The command in a refusal was
+  `python "<core>/gnomonkit.py" ...`, and `<core>` names one core version's folder, so a command
+  copied from an earlier message broke after the next update. When `install-launcher` has put its
+  launcher on PATH, refusals now print plain `gnomonkit ...`; otherwise they keep the full form,
+  resolved when printed, and add a line saying the path changes with updates and how to install
+  the launcher. The same applies to dispatch's `trust sync` and `setup security` hints.
+- **A sub-session's brief says not to run EnterWorktree.** Only a primary's brief carried that note,
+  though the worktree guard refuses EnterWorktree in every session dispatch started, so a sub
+  followed the background-job prompt's instruction to call it and met the refusal first. A sub's
+  brief now carries the same `git worktree add` note.
+
+## core 1.9.13
+
+- **Guidance for teams where not every contributor loads the plugin.** central-rules-sync told a
+  project to replace its local copy of a central rule with a pointer, which in a shared repo removes
+  the rule for every contributor who runs without the plugin. The skill now says that in such a repo
+  the project copy stays authoritative and the central skill becomes a "see also", with the plugins
+  declared in `.claude/settings.json` as the recommended route. The `tooling` table gains a
+  `contributors` key that says so; the router adds it to central-rules-sync and claude-project-format
+  suggestions, and session start shows it.
+
+## core 1.9.12
+
+- **A project declares its own tooling, and the skills follow it.** work-items treated GitHub issues as
+  the only tracker, ship-through-prs prescribed `gh`, `claude/` branches and Conventional Commits, and
+  folder-placement prescribed where worktrees go, so a project with its own tracker, PR command, commit
+  convention or worktree command got two sets of instructions. `.claude/gnomonkit-skills.json` gains a
+  `tooling` table (`work_items`, `pull_requests`, `commits`, `branches`, `worktrees`, `scratch`,
+  `package_manager`, `tests`, `ci`, `memory`): session start shows it under PROJECT TOOLING, the router
+  adds the matching entries to a skill's suggestion, and those three skills now present their GitHub
+  steps as the default a declaration replaces. Keys are listed in docs/PROFILES.md.
+
+## interjector 1.7.0
+
+- **Dispatched sessions come back after a restart.** A reboot or sign-out ended every background
+  session session-dispatch had started, and nothing resumed them. `dispatch.py revive` resumes the
+  ones that were still live (not done, merged, stopped, retired or a tab) and mid-turn, waiting on
+  the user or idle between turns when the computer went down, each from its own folder with
+  `claude --bg --resume` (and `--remote-control` when that setting is on), after the same trust, grant and cap checks as a spawn,
+  with a short brief saying what happened. The Interjector's watch loop runs it once at start;
+  `revive --install` registers a hidden Windows logon task as well. Repeat runs do nothing, each
+  resume goes to the audit log and `list`, and a failed or refused resume runs the new
+  `[dispatch] alert_command`. `[dispatch] revive = false` turns it off.
+- A background session whose process is gone (its last state left behind by a restart) no longer
+  counts toward `max_sessions` or shows as waiting in `list`.
+
+## interjector 1.6.17
+
+- **Predict-then-confirm stops holding replies that ask nothing.** A status closer that lists what is
+  waiting on the user ("Waiting on you: 1. Merge the PR."), a reminder that those items still stand, or
+  a go-ahead line ('Reply "go" and I'll start it') no longer counts as a question history could answer.
+  A list of things waiting on the user counts only when the reply also asks them something; a real
+  question ("Which database should the cache use?") still fires.
+- **Agent-to-agent traffic is dropped from history results.** A result that is a sub-agent hand-back, a
+  message from another session, a background task notice or a hook's feedback echoed back (this hook's
+  included) is removed before the result is judged or quoted. Numbered results are judged one by one,
+  unnumbered output line by line; when nothing is left the question goes through.
+
+## core 1.9.11
+
+- **`gnomonkit hooks check` says which hook scripts Python can't open.** It tries every Python script
+  each installed plugin's `hooks.json` runs, lists the ones that fail with the error (exit 1), and
+  names the folders to allow. The core README gains "Application control and path allow-lists": a
+  path exception should name `<config>/plugins/cache/<marketplace>/`, which stays the same across
+  updates, not the version folder inside it.
+- **Any memory tool can stand in for MemPalace.** `memory.history` and `memory.lessons` on `auto` turned
+  off only when MemPalace was found. The new `memory.backends` setting names other tools (words in an
+  MCP server's name or command line); a server that matches counts as a memory backend, `setup status`
+  names it, and changing the setting looks again past the hour-long cache.
+
+## core 1.9.10, supply-chain 1.0.5
+
+- **A project can override a central skill in a file the router reads.** central-rules-sync asks a
+  project to state its overrides, but the skill router could not read prose and kept suggesting a skill
+  the project had replaced. Both routers now read `.claude/gnomonkit-skills.json` (walking up to the
+  repository root): `"off"` stops a skill's suggestion, any other text (`"see docs/REVIEW.md"`) is shown
+  in place of the load ask. A missing or malformed file changes nothing.
+
+## core 1.9.9
+
+- **An overdue release is no longer silent.** In a repository published with signed release snapshots
+  (one that has `release/config.json`), a new session-start hook says once a day, in one line, when
+  public-facing changes have waited longer than `release_after_days` (default 7): how many, since
+  which release, how old the oldest is, and the next version to build. It reads local git refs only.
+  `GNOMONKIT_RELEASE_GAP=off` silences it.
+- The release tooling gains `release_public.py status` (with `--json`, `--markdown` and `--fetch`) and
+  a weekly workflow that keeps one "Release waiting" issue open while a release is overdue and closes
+  it once nothing is waiting; docs/RELEASING.md has a new section, "Keeping public current".
+- Only commits touching a published path count, and a change undone before release is no gap.
+
+## core 1.9.8
+
+- **The sync gate's suggested release key is filled in.** `plugins/core/sync/suggested.allowed_signers`
+  held comments only, so without an overlay no update to an adopted Gnomonkit marketplace was ever
+  offered, and with one there was no key to draft an approval for. It now holds the public line of the
+  key that signs releases, and the README and docs/SYNC.md publish its fingerprint
+  (`SHA256:218cjOiO7BTd90+6RBCYSnFJd3XrEXUR1FdakKOWDPU`) so you can check it before trusting it.
+- Tests check that the shipped file has a parseable key whose fingerprint the docs publish, that a key
+  written in the same shape verifies a signed commit through the no-overlay path, and, where a release
+  tag is present, that the shipped key verifies the commit it points at.
+
+## interjector 1.6.16, core 1.9.7
+
+- **A broken history source is no longer silent.** Predict-then-confirm used to read a history
+  command that timed out, could not start or exited non-zero as "nothing found", so a broken source
+  quietly turned the rule off. Each failure is now logged to the session's events
+  (`HistorySearchFailed`, with a short reason), and the first in a session reaches Claude as one line
+  of context: questions are not being checked against history. It still fails open: the question goes
+  through, nothing is held or denied. Exit 1 with an empty stderr stays "no match", as grep means it.
+- **A question about what a name means is searched as that name.** "What does X stand for?", "What
+  is X?" and "Who is X?" (when X looks like a name) search the term alone first, and fall back to the
+  turn's task plus the question only when that finds nothing; the task's words used to bury the term.
+- **"question" and "confirm" no longer count as overlap** when judging whether a result is about the
+  question.
+- **core:** the history-recall skill's trigger now names asking what a name or term means.
+
+## core 1.9.6, interjector 1.6.15, portal 1.0.2, supply-chain 1.0.4
+
+- **Each plugin folder carries its licence and security policy.** An install copies a plugin's folder
+  alone, so each now ships the repository's LICENSE and a SECURITY.md that points to the full policy.
+- **Every skill states its name in its frontmatter**, matching its folder; a test keeps it so.
+- **Test fixtures that spell out `eval` are assembled at runtime**, so a plugin scanner reading the
+  repository does not report them as dynamic code execution.
+
+## interjector 1.6.14
+
+- **The dispatch guidance covers first-run setup, unattended briefs and reaching a running session.**
+  The session-dispatch skill and the onboarding guide now lead a new user to one sitting of `setup security` (projects root
+  trusted with auto, the actions, one `trust sync`) instead of a grant per refusal; say that the core
+  path in a printed command is versioned; tell the agent what read-only permissions an unattended
+  brief needs allowed at user level, and that it never edits permissions itself; spell out that the
+  background-job prompt's EnterWorktree instruction loses to the brief; and say plainly not to open
+  a running background session in a VS Code tab, nor to suggest `/clear` for a full session. The VS
+  Code link consent is now in the onboarding guide too. Documentation only.
+
+## interjector 1.6.13
+
+- **Predict-then-confirm holds fewer answered turns.** A reply that answers and ends on a common
+  closer ("let me know if ...", "I'll confirm once CI passes") no longer counts as handing the turn
+  back unless it also asks the user something, so it is not searched or held. And a search result
+  that holds none of the question's own words, having matched only the turn's task, no longer
+  blocks the stop. A vague question ("what should it be called?") still takes its subject from the
+  task.
+
+## core 1.9.5, interjector 1.6.12
+
+- **Dispatch accepts a git worktree whose main checkout is trusted.** Claude Code keeps one project
+  per repository and shows no trust prompt inside its worktrees, but the trust check read only the
+  worktree's own entry, so dispatch refused, and its fix ("accept the prompt there") could not be
+  followed. A linked worktree now counts as trusted when its main checkout is, and a refusal names
+  the main checkout as the place to accept the prompt.
+
+## core 1.9.4, interjector 1.6.11
+
+- **Dispatch and the board work with only the VS Code extension installed.** With no `claude` on
+  the PATH they used to refuse. They now fall back to the CLI the Claude Code extension ships, the
+  newest version by number (`VSCODE_EXTENSIONS` is honoured), and a dispatch result names the binary
+  it ran as `claude`. The grants hook and the orchestrator use the same lookup.
+
+## core 1.9.3, interjector 1.6.10, supply-chain 1.0.3
+
+- **A hook script Python can't open is skipped instead of blocking every call.** Python exits 2
+  when it can't open its script, and Claude Code reads exit 2 from a `PreToolUse` hook as a block,
+  so an application-control tool that refused Python access to the plugin cache stopped every
+  shell, read and search call. Each hook command now starts its script through a short inline
+  loader: a file that can't be opened makes the hook exit 0, and session start prints one line
+  naming the file and the error. A script that opens runs exactly as before, deliberate blocks
+  included.
+
 ## core 1.9.2
 
 - **The destructive-command interlock covers four more kinds of loss.** `git reset --hard`
@@ -196,8 +857,7 @@ version guard in the test suite requires a bump whenever a plugin's hooks or ski
 - **Dispatched sessions stay out of EnterWorktree.** A new PreToolUse hook refuses EnterWorktree in a
   session dispatch started, because it moves the session's folder away from its project. The
   refusal gives the `git -C <project> worktree add <project>/.claude/worktrees/<name> -b <branch>
-  origin/<default>` pattern and asks for absolute paths. Design:
-  `docs/specs/2026-10-29-dispatch-fixes-design.md`.
+  origin/<default>` pattern and asks for absolute paths.
 
 ## core 1.5.0
 
@@ -236,7 +896,7 @@ version guard in the test suite requires a bump whenever a plugin's hooks or ski
   not limited, and an error in counting never blocks. The allocation lives in
   `~/.gnomonkit/usage-allocation.toml`, never in a project; only you change it, at a terminal, and
   the grants guard keeps agents from editing it or its cache. `gnomonkit usage` shows the shares and
-  each project's use. Design: `docs/specs/2026-10-29-usage-allocation-design.md`.
+  each project's use.
 
 ## core 1.2.0
 

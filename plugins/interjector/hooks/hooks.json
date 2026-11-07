@@ -1,11 +1,20 @@
 {
-  "description": "Gnomonkit Interjector: records activity, delivers watcher/user notes, predict-then-confirm, names sessions <repo>:<task>. Fails open.",
+  "description": "Gnomonkit Interjector: records activity, delivers watcher/user notes, predict-then-confirm, names sessions <repo>:<task>, hands unfinished sub work to the primary. Fails open.",
   "hooks": {
     "SessionStart": [
       {
         "matcher": "startup|resume|fork",
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_naming.py\"", "timeout": 5}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_naming.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_leftovers.py\"",
+            "timeout": 5
+          }
         ]
       }
     ],
@@ -13,41 +22,69 @@
       {
         "matcher": "EnterWorktree",
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_worktree_guard.py\"", "timeout": 5}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_worktree_guard.py\"",
+            "timeout": 5
+          }
         ]
       },
       {
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"", "timeout": 15}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"",
+            "timeout": 15
+          }
         ]
       }
     ],
     "PostToolUse": [
       {
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"", "timeout": 15}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"",
+            "timeout": 15
+          }
         ]
       }
     ],
     "PostToolUseFailure": [
       {
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"", "timeout": 15}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"",
+            "timeout": 15
+          }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"", "timeout": 15},
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_naming.py\"", "timeout": 5}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ij_naming.py\"",
+            "timeout": 5
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          {"type": "command", "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"", "timeout": 15}
+          {
+            "type": "command",
+            "command": "case \"$OSTYPE\" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 && py=python3 || py=python;; esac; exec \"$py\" -c \"import os,sys,runpy\ns=sys.argv[1];sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(s)\ntry:open(s,'rb').close()\nexcept OSError as e:\n import json\n try:ev=json.load(sys.stdin).get('hook_event_name')\n except Exception:ev=None\n ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))\n sys.exit(0)\nrunpy.run_path(s,run_name='__main__')\" \"${CLAUDE_PLUGIN_ROOT}/hooks/interject_hook.py\"",
+            "timeout": 15
+          }
         ]
       }
     ]
