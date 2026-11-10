@@ -76,8 +76,7 @@ release's state folder (`triage.html`, the path is printed). Read that instead o
   precision and recall of the same scorer on `scripts/triage_fixtures.py` (made-up negatives of the
   shapes that fooled earlier scorers, and positives), so you can see how far to trust it. `--scorer auto` uses, in order, the command in
   `GNOMONKIT_TRIAGE_COMMAND` (prompt on stdin, answers on stdout), a local model (Ollama on loopback;
-  `LOCAL_MODEL`, default `gemma4`) when `GNOMONKIT_DIGEST_COMMAND` or `LOCAL_MODEL` is set or one is
-  answering, then the `claude` CLI the review uses, then patterns alone, which the page and `check` say.
+  `LOCAL_MODEL`, default `gemma4`) when one is answering, then the `claude` CLI the review uses, then patterns alone, which the page and `check` say.
   A missing model never blocks the triage; the personal-content review above still gates the release.
 - **The page.** Only hunks at or above `--threshold` (default 40) are shown, highest first, each with the
   scorer's reason and Clean / Private: remove / Reword. Below them, every hidden hunk is listed by file

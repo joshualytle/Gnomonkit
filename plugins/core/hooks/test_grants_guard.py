@@ -228,6 +228,8 @@ check("Edit the usage allocation", edit("Edit", os.path.join(GK, "usage-allocati
 check("Write its backup", edit("Write", os.path.join(GK, "usage-allocation.toml.bak")), BLOCK)
 check("Write the usage cache", edit("Write", os.path.join(GK, "usage-allocation.cache.json")), BLOCK)
 check("rm the usage cache", shell("rm ~/.gnomonkit/usage-allocation.cache.json"), BLOCK)
+check("Write the plan meter reading", edit("Write", os.path.join(GK, "plan-meter.json")), BLOCK)
+check("a shell command lowering it", shell("echo '{}' > ~/.gnomonkit/plan-meter.json"), BLOCK)
 check("a python one-liner raising a share",
       shell("python -c \"open('usage-allocation.toml','a').write('share = 100')\""), BLOCK)
 check("Windows short name of the allocation", shell("cat ~/.gnomonkit/USAGE-~1.TOM"), BLOCK)

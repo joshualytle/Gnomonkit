@@ -1,13 +1,16 @@
 """gnomonkit usage: each project's share of the weekly usage budget, and what it has used.
 
     gnomonkit usage [show] [--json]            budget, week, each project's share, use and state
-    gnomonkit usage budget AMOUNT usd|tokens    set the weekly budget                              terminal only
+    gnomonkit usage budget AMOUNT usd|tokens|plan   set the weekly budget                          terminal only
     gnomonkit usage allow FOLDER PERCENT        set a project's share; PERCENT `none` removes it   terminal only
     gnomonkit usage lift FOLDER                 let FOLDER go past its share for the rest of this week   terminal only
 
 The file is ~/.gnomonkit/usage-allocation.toml (GNOMONKIT_HOME moves it). The core hook usage_allocation.py
 warns at 80% of a project's share and stops new prompts there at 100%; projects with no share are not
-limited. Use is counted from the transcripts per UTC ISO week, in API-equivalent dollars or tokens.
+limited. Use is counted from the transcripts per UTC ISO week, in API-equivalent dollars or tokens; or,
+with unit `plan`, as a percent of the plan's 7-day limit, read from the plan's meter (a Claude Code mod
+saves it to ~/.gnomonkit/plan-meter.json) and shared out by each project's part of the use counted in that window.
+Where there is no reading, a plan budget is estimated from the transcripts at the last reading's rate.
 
 `budget`, `allow` and `lift` change the file only when stdin and stdout are a terminal and you type the word
 shown on screen: an agent's shell is not a terminal, so it gets exit 2 and nothing changes. The core guard
@@ -61,16 +64,27 @@ def register(sub) -> None:
 # ---- reading -------------------------------------------------------------------------------------
 def report(force: bool = True) -> dict:
     alloc = U.load()
+    meter = U.read_meter()
     out = {"path": alloc.path, "status": alloc.status, "problems": alloc.problems, "week": U.week_id(),
-           "budget": alloc.budget, "unit": alloc.unit, "projects": []}
+           "ends": U.WEEK_ENDS, "budget": alloc.budget, "unit": alloc.unit, "meter": meter, "projects": []}
     if not alloc.ok or not alloc.projects:
         return out
-    state = U.refresh(force=force, limit=None)
+    state = U.refresh(force=force, limit=None, alloc=alloc, meter=meter)
     out["week"] = state["week"]
+    out["ends"] = U.ends_text(state)
     out["complete"] = bool(state.get("complete"))
+    out["source"] = state.get("source")
+    if alloc.unit == "plan":
+        out["plan_pct"] = state.get("plan_pct")
     used = U.totals(state, alloc)
     out["projects"] = [U.status(alloc, p, used.get(p["folder"], 0.0), state["week"]) for p in alloc.projects]
     return out
+
+
+def meter_lines(meter: dict) -> list:
+    names = {"five_hour": "5-hour", "seven_day": "7-day"}
+    return ["Plan meter: %s limit %.1f%% used, resets %s." % (names[k], v["pct"], U.utc_text(v["resets"]))
+            for k, v in sorted(meter.items(), key=lambda kv: kv[0] != "five_hour")]
 
 
 def cmd_show(args) -> int:
@@ -78,6 +92,8 @@ def cmd_show(args) -> int:
     if getattr(args, "json", False):
         print(json.dumps(r, indent=2))
         return 0
+    for line in meter_lines(r["meter"]):
+        print(line)
     if r["status"] == "missing":
         print("No usage allocation: no project is limited. Set one in a terminal with\n  %s\n  %s"
               % (C.command_line("usage", "budget", "<amount>", "usd"),
@@ -86,7 +102,15 @@ def cmd_show(args) -> int:
     if r["status"] != "ok":
         print("%s is %s, so no project is limited: %s" % (r["path"], r["status"], "; ".join(r["problems"])))
         return 1
-    print("Week %s (UTC; it ends %s). Budget: %s a week." % (r["week"], U.WEEK_ENDS, U.fmt(r["budget"], r["unit"])))
+    if r["unit"] == "plan":
+        print("Week %s (it ends when %s). Budget: %s of the plan's 7-day limit." % (
+            r["week"], r["ends"], U.fmt(r["budget"], "plan")))
+        if r.get("source") == "estimate":
+            print("No plan meter reading for this window, so use is estimated from the transcripts%s." % (
+                "" if r.get("plan_pct") is not None else
+                "; with no earlier reading to price it, no project is limited until one arrives"))
+    else:
+        print("Week %s (UTC; it ends %s). Budget: %s a week." % (r["week"], r["ends"], U.fmt(r["budget"], r["unit"])))
     if r["budget"] <= 0:
         print("The budget is 0, so no project is limited.")
     if not r["projects"]:
@@ -154,6 +178,8 @@ def cmd_budget(args) -> int:
     _need_terminal("budget")
     if args.amount < 0:
         raise C.CommandError("the budget can't be below 0 (0 turns the limits off)")
+    if args.unit == "plan" and args.amount > 100:
+        raise C.CommandError("a plan budget is a percent of the plan's 7-day limit, at most 100")
     data = _writable()
     amount = int(args.amount) if args.amount == int(args.amount) else args.amount
     print("The weekly budget becomes %s." % U.fmt(amount, args.unit))
@@ -195,8 +221,10 @@ def cmd_lift(args) -> int:
     data = _writable()
     if not any(U.norm(p["folder"]) == U.norm(folder) for p in data.get("project") or []):
         raise C.CommandError("%s has no share, so it isn't limited; nothing to lift" % folder)
-    week = U.week_id()
-    print("%s may go past its share until the week ends (%s, %s)." % (folder, week, U.WEEK_ENDS))
+    alloc = U.load()
+    week, _start, end, _source = U.current_window(alloc) if alloc.ok else (U.week_id(), 0, 0, None)
+    ends = U.ends_text({"week": week, "end": end})
+    print("%s may go past its share until the week ends (%s, %s)." % (folder, week, ends))
     _confirm("permit")
     lifts = [x for x in data.get("lift") or [] if not (U.norm(x.get("folder") or "") == U.norm(folder))]
     data["lift"] = lifts + [{"folder": folder, "week": week}]

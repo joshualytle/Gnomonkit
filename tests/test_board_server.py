@@ -178,3 +178,88 @@ def test_the_dispatch_command_serves_on_loopback(tmp_path, monkeypatch):
     assert dispatch.main(["board", "--serve", "--port", "0"]) == 0
     assert seen["port"] == 0 and seen["run"] is dispatch.board_runner
     assert dispatch.main(["board", "--serve", "--port", "70000"]) == 2
+
+
+# ---- the cached owner queue (stale-while-revalidate) -------------------------------------------------
+def _cache(ttl=60.0):
+    from interjector import ownerq as Q
+    state = {"calls": 0, "t": 0.0, "fail": False, "gate": threading.Event()}
+    state["gate"].set()
+
+    def fetcher(folders, with_work=False, repo_of=None):
+        state["calls"] += 1
+        state["gate"].wait(5)
+        if state["fail"]:
+            raise RuntimeError("boom")
+        return {"owner": [{"ref": f"acme/x#{state['calls']}", "sessions": []}], "work": []}
+
+    return Q.CachedQueue(ttl=ttl, fetcher=fetcher, clock=lambda: state["t"]), state
+
+
+def test_queue_loads_empty_then_serves_the_copy(monkeypatch):
+    monkeypatch.delenv("GNOMONKIT_OWNER_QUEUE", raising=False)
+    c, st = _cache()
+    st["gate"].clear()
+    first = c.get(["."])
+    assert first["loading"] is True and first["owner"] == []
+    st["gate"].set()
+    c.wait()
+    second = c.get(["."])
+    assert second["loading"] is False and second["owner"][0]["ref"] == "acme/x#1" and st["calls"] == 1
+
+
+def test_a_fresh_copy_is_not_refreshed(monkeypatch):
+    monkeypatch.delenv("GNOMONKIT_OWNER_QUEUE", raising=False)
+    c, st = _cache()
+    c.get(["."])
+    c.wait()
+    st["t"] = 59.0
+    for _ in range(5):
+        c.get(["."])
+    c.wait()
+    assert st["calls"] == 1
+
+
+def test_a_stale_copy_is_served_at_once_and_refreshed_once(monkeypatch):
+    monkeypatch.delenv("GNOMONKIT_OWNER_QUEUE", raising=False)
+    c, st = _cache()
+    c.get(["."])
+    c.wait()
+    st["t"] = 61.0
+    st["gate"].clear()
+    outs = [c.get(["."]) for _ in range(5)]          # none waits on the slow refresh
+    assert all(o["owner"][0]["ref"] == "acme/x#1" and not o["loading"] for o in outs)
+    st["gate"].set()
+    c.wait()
+    assert st["calls"] == 2 and c.get(["."])["owner"][0]["ref"] == "acme/x#2"
+
+
+def test_a_failed_refresh_keeps_the_last_copy_and_records_the_error(monkeypatch):
+    monkeypatch.delenv("GNOMONKIT_OWNER_QUEUE", raising=False)
+    c, st = _cache()
+    c.get(["."])
+    c.wait()
+    st["t"] = 100.0
+    st["fail"] = True
+    c.get(["."])
+    c.wait()
+    out = c.get(["."])
+    assert out["owner"][0]["ref"] == "acme/x#1" and out["error"] == "RuntimeError" and not out["loading"]
+
+
+def test_served_board_json_carries_loading_and_answers_fast(monkeypatch, tmp_path):
+    import time
+    from interjector import board as B
+    monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GNOMONKIT_OWNER_QUEUE", raising=False)
+    monkeypatch.setattr(B, "fetch_all", lambda: ([], None))
+    c, st = _cache()
+    st["gate"].clear()                                 # the lookup is slow: the request must not wait for it
+    t0 = time.monotonic()
+    board = B.collect(hosts=False, queue_cache=c)
+    assert time.monotonic() - t0 < 2.0
+    assert board["loading"] is True and board["owner_queue"] == [] and board["queue_error"] is None
+    st["gate"].set()
+    c.wait()
+    assert B.collect(hosts=False, queue_cache=c)["owner_queue"][0]["ref"] == "acme/x#1"
+    assert "loading" not in B.collect(hosts=False, queue=False)

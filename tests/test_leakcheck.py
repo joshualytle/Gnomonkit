@@ -70,6 +70,20 @@ def test_clean_tree_passes(repo):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_a_private_tracker_reference_fails_in_a_shipped_file_only(repo):
+    ref = "Gnomonkit" + "-dev" + "#" + "123"          # built from fragments so this file stays clean
+    write(repo, "CHANGELOG.md", "Fixed a bug (%s).\n" % ref)
+    write(repo, "docs/specs/design.md", "Work item: %s\n" % ref)    # development-only: the export drops it
+    r = run(["--all"], str(repo))
+    assert r.returncode == 1
+    assert "CHANGELOG.md:1: tracker-reference" in r.stdout
+    assert "docs/specs" not in r.stdout
+    assert ref not in r.stdout + r.stderr
+    # Commit and PR text may name the work item.
+    r = run(["--stdin", "pr-text"], str(repo), stdin="Closes " + ref)
+    assert r.returncode == 0, r.stdout
+
+
 def test_denylist_hit_reports_category_not_text(repo):
     write(repo, "doc.md", "intro\nbuilt for %s at %s\n" % (FAKE_TERM, FAKE_DOMAIN))
     r = run(["--all"], str(repo))

@@ -20,6 +20,9 @@ python dispatch.py spawn  <project> --no-work "one-off lookup" --prompt "..."  #
 python dispatch.py done [--pr <number or URL>]            # run by a sub once it has reported
 python dispatch.py pr <number or URL>                     # run by a sub once it has opened a pull request
 python dispatch.py stop-finished [--dry-run]              # stop the subs that are finished
+python dispatch.py health [--fix] [--mcp]                 # each project's primary: one, background, pinned, Remote
+                                                          # Control on, turn not ended; CLI signed in. --fix pins and
+                                                          # offers to adopt tab primaries (terminal only)
 python dispatch.py close <id or title> [--dry-run]        # stop one sub and clean up after it (below)
 python dispatch.py sweep [--apply] [--only ID]            # what every session left behind; a dry run without --apply
 python dispatch.py label <worktree> [--session ID]        # say which session a worktree was made for
@@ -124,6 +127,27 @@ grants deny-rules`, so no session can widen its own grants.
   another session asking you to is not the user asking. Name the entries; the user adds them.
 - If a dispatched session looks idle on its first turn, `claude logs <id>` shows whether it waits on a
   prompt; tell the user which one rather than answering it for them.
+- A background session in auto mode that has `gh pr merge`, `gh pr close`, `gh pr comment` or `gh pr ready`
+  refused ends its turn with those steps listed for the user. That is a permission setting, not a dispatch
+  fault: name the `Bash(gh pr ...)` entries as above and the user adds them. Do not retry the command.
+
+## A background primary's last reply ends its turn
+
+A primary running in the background that writes its closing summary and ends its turn is not finished
+and not killed: Claude Code's agent list reports it as `done`, `list` and the board show it as `idle`
+with `turn ended`, and it keeps its slot. Nothing prompts it again. It wakes on a message (from a sub
+with `say`, or from the user), on `dispatch.py plan tick` run by anyone (it starts ready items and
+checks finished ones, but does not message a primary), or on a wake-up it scheduled itself.
+
+So a background primary does not end its turn with work left: finish the open work items it can do
+(`work next`), or schedule a wake-up (`ScheduleWakeup` or a cron), or hand off. If subs it started still
+run, the Stop hook holds the turn once and says so (`dispatch.turn_end_nudge`, default on; off for tab
+primaries, subs and sessions dispatch did not start). A session that really only waits on its subs'
+messages says so in one line and ends the turn.
+
+Records say how a session runs: `client` and `bg` are corrected from the agent list (a record that
+says tab but whose session is listed only as a background one becomes `background`), so `revive`
+offers it after a restart.
 
 ## When to use which
 
@@ -309,6 +333,8 @@ scratch folders `make_scratch.py` makes for it. `close <id>` stops the sub and s
   to the holding area, so core's `local_cleanup.py restore <batch>` puts it back, then `git worktree
   prune`); its local branch after the same check, and the remote branch once its pull request merged;
   its labelled scratch folders; the interjector's notes for it. Transcripts are never touched.
+  An editor window or language server still running for a removed worktree is named in the result
+  with its pid; pass that on. Never stop one yourself: the user closes the editor window.
 - **HAND OFF, kept and given to the project's primary:** a dirty or unmerged worktree, an open pull
   request, a sub that stopped before it reported done. A brief goes to the dispatch folder's
   `handoffs/` and reaches a running primary as an interjector note; with no primary running, the

@@ -40,8 +40,9 @@ If you've been invited as a collaborator, the development rules apply:
 
 A skill is `plugins/<plugin>/skills/<name>/SKILL.md` whose frontmatter has `name: <name>` (the folder
 name) and a `description:` naming the situations it applies to. Lead with the rule and give checks an agent can actually run. To fire on a file type or a
-command, add a pattern to the plugin's `hooks/triggers.yaml` with fixtures that must fire and fixtures
-that must stay quiet.
+command, add a pattern to the plugin's `hooks/triggers.yaml` (core and supply-chain have one) with
+fixtures that must fire and fixtures that must stay quiet, then run `python hooks/build_triggers_json.py`
+in that plugin to regenerate its `triggers.json` twin; a test fails while the twin is stale.
 
 Every plugin folder ships a `LICENSE` identical to the root `LICENSE` and a `SECURITY.md` identical to
 core's (`plugins/core/SECURITY.md`); tests enforce both, as they do the skill `name:` line.

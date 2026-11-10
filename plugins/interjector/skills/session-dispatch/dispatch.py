@@ -21,6 +21,7 @@
     python dispatch.py done    [--pr N|URL]        run by a sub when it has reported
     python dispatch.py pr      N|URL               run by a sub when it opens a pull request
     python dispatch.py stop-finished [--dry-run]   stop the subs that are finished
+    python dispatch.py health  [--fix] [--mcp]     each project's primary checked; --fix pins (terminal only)
     python dispatch.py close   NAME|ID [--dry-run]  stop a sub and clean up what it left
     python dispatch.py sweep   [--apply] [--only ID]   the close rules over everything dispatch knows
     python dispatch.py label   WORKTREE [--session ID]  say which session a worktree was made for
@@ -534,13 +535,13 @@ def naming_note() -> str:
 # sessions
 # ---------------------------------------------------------------------------
 
-def is_active_background(e: dict) -> bool:
+def is_active_background(e: dict, rec: dict | None = None) -> bool:
     if e.get("kind") != "background":
         return False
     if not RV.has_process(e):   # a restart leaves a session's last state (blocked, working) with no process
         return False
     if str(e.get("state") or "").lower() in FINISHED:
-        return False
+        return R.turn_ended(e, rec)   # its turn ended; the session still runs, waiting for a prompt
     return B._state(e) != "ended"
 
 
@@ -551,7 +552,7 @@ def active_background(fetched=None, exclude=()) -> list[dict]:
     if error:
         raise Refused(f"cannot count running sessions, so nothing was started: {error}")
     store = R.sync_opened(entries)
-    return [e for e in R.unattended(entries, store, exclude) if is_active_background(e)]
+    return [e for e in R.unattended(entries, store, exclude) if is_active_background(e, R.record_for(store, e)[1])]
 
 
 def skip_trust_check() -> bool:
@@ -1816,7 +1817,7 @@ def revive_sessions(dry_run: bool = False, at_logon: bool = False, only=None, ma
         anchor, previous = RV.anchors(state, now, at_logon, boot)
         out.update(anchor=RV.iso(anchor), previous=RV.iso(previous), boot=RV.iso(boot))
         survivors = RV.survivors(state, anchor)
-        rows = RV.select(R.load(), entries, anchor, previous, now, boot, only=only, entry_for=R.entry_for,
+        rows = RV.select(R.load() if dry_run else R.sync_kinds(entries), entries, anchor, previous, now, boot, only=only, entry_for=R.entry_for,
                          survivors=survivors)
         args = argparse.Namespace(max=max_cap, permission_mode=None, model=None, effort=None, dry_run=dry_run)
         for row in rows:
@@ -2458,13 +2459,13 @@ def cmd_list(args) -> int:
     entries = entries + extra
     rows, empty, moved, running_primaries, unmarked = [], 0, [], [], []
     for e in entries:
+        _, rec = R.record_for(store, e)
         if e.get("unknown"):
             st = "unknown"
         else:
-            st = "ended" if (e.get("kind") == "background" and not is_active_background(e)) else B._state(e)
+            st = "ended" if (e.get("kind") == "background" and not is_active_background(e, rec)) else B._state(e)
         if st == "ended" and not args.all:
             continue
-        _, rec = R.record_for(store, e)
         blank = False if st == "unknown" else R.is_empty(e, st)
         if blank and not args.all:
             empty += 1
@@ -2482,7 +2483,7 @@ def cmd_list(args) -> int:
         rows.append({"state": st, "kind": e.get("kind") or "", "name": e.get("name") or "",
                      "id": e.get("id") or str(e.get("sessionId") or "")[:8],
                      "folder": os.path.basename(os.path.normpath(cwd)),
-                     "waiting_for": e.get("waitingFor") or "",
+                     "waiting_for": e.get("waitingFor") or ("turn ended" if R.turn_ended(e, rec) else ""),
                      "role": "retired" if (rec or {}).get("retired") else R.role_of(e, rec),
                      "parent": (rec or {}).get("parent") or "",
                      "project": R.project_label(cwd, rec, idents), "empty": blank,
@@ -2713,7 +2714,7 @@ def cmd_close(args) -> int:
                       "from it instead (`handoff --retire`).")
     ctx = cleanup_ctx(entries, fetch=not args.no_fetch, by="close")
     plan = C.plan_session(ctx, key, rec, explicit=True)
-    items = plan["items"] if args.dry_run else C.execute(ctx, [plan], [])
+    items = C.note_running(plan["items"]) if args.dry_run else C.execute(ctx, [plan], [])
     if not args.dry_run:
         C.record_leftovers(items, scope="close", owner=key)
     if args.json:
@@ -2761,7 +2762,7 @@ def cmd_sweep(args) -> int:
     if args.apply:
         items = C.execute(ctx, plans, orphans, only=args.only)
     else:
-        items = [i for p in plans for i in p["items"]] + orphans
+        items = C.note_running([i for p in plans for i in p["items"]] + orphans)
     C.record_leftovers(items, scope="sweep")
     # Old finished sessions leave the session list too, but only when the owner set an age (off by default).
     # After the sweep, so what it just cleaned no longer counts as unfinished work.
@@ -3012,6 +3013,144 @@ def cmd_pin(args) -> int:
         R.update(key, pinned=on)
     print(f"{'pinned' if on else 'unpinned'} {(e or {}).get('name') or sid} in agent view")
     return 0
+
+
+def _claude_json(*args: str):
+    """JSON printed by `claude <args>`, or None. Replaced in tests."""
+    cmd = B._claude_cmd()
+    if not cmd:
+        return None
+    try:
+        r = subprocess.run([*cmd, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return json.loads(r.stdout or "null")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _claude_text(*args: str, timeout: int = 300) -> str | None:
+    cmd = B._claude_cmd()
+    if not cmd:
+        return None
+    try:
+        r = subprocess.run([*cmd, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+MCP_SIGN_IN = re.compile(r"needs? auth|authenticat|sign[- ]?in|log ?in required", re.I)
+
+
+def health(entries, store, pins, auth, mcp_text=None, background_route=True) -> dict:
+    """Each project's primary, checked: one running, in the background (a tab ends with the editor), pinned (an
+    unpinned idle background session is parked after a while), Remote Control on (else remote clients cannot reach it),
+    its turn not ended (nothing prompts it again). Plus whether the CLI is signed in and, given `claude mcp list`'s
+    output, which MCP servers need signing in. Each problem has a `fix`: "pin", "adopt" or "" (the user's step,
+    said in `todo`)."""
+    projects = {}
+    for key, rec in store.items():
+        if rec.get("role") != R.PRIMARY or rec.get("retired") or str(key).startswith(R.PENDING):
+            continue
+        projects.setdefault(str(rec.get("project") or ""), [])
+    for e in entries or ():
+        key, rec = R.record_for(store, e)
+        if not rec or rec.get("role") != R.PRIMARY or rec.get("retired") or not RV.has_process(e):
+            continue
+        if str(e.get("state") or "").lower() in FINISHED and e.get("kind") != "background":
+            continue
+        projects.setdefault(str(rec.get("project") or ""), []).append((key, e, rec))
+    out = []
+    for project, live in sorted(projects.items()):
+        label = R.project_label(project, None) if project else "(no folder recorded)"
+        row = {"project": label, "folder": project, "primaries": [], "problems": []}
+        if not live:
+            row["problems"].append({"what": "no primary running", "fix": "",
+                                    "todo": "`dispatch.py revive` resumes one a restart ended, or start one"})
+        if len(live) > 1:
+            row["problems"].append({"what": f"{len(live)} primaries running", "fix": "",
+                                    "todo": "hand off from the newest with `handoff --retire <older id>`"})
+        for key, e, rec in live:
+            sid, name = _sid(e), e.get("name") or rec.get("name") or key
+            row["primaries"].append({"id": sid, "name": name, "kind": e.get("kind") or "",
+                                     "state": str(e.get("state") or ""), "sessionId": e.get("sessionId") or ""})
+            if background_route:   # the user chose background primaries: then tabs, pins and Remote Control matter
+                if e.get("kind") != "background":
+                    row["problems"].append({"what": f"{name} is a tab: it ends when the editor closes", "fix": "adopt",
+                                            "id": str(e.get("sessionId") or sid), "name": name})
+                    continue
+                if sid not in pins and str(e.get("sessionId") or "") not in pins:
+                    row["problems"].append({"what": f"{name} is not pinned in agent view: it is parked when idle",
+                                            "fix": "pin", "id": sid, "name": name})
+                if not rec.get("remote"):
+                    row["problems"].append({"what": f"{name} has Remote Control off: remote clients cannot reach it",
+                                            "fix": "", "todo": f"`dispatch.py attach {sid}`, then type /remote-control"})
+            if str(e.get("state") or "").lower() in FINISHED:   # live process, `done`: its turn ended, opened or not
+                row["problems"].append({"what": f"{name} ended its turn: nothing prompts it again", "fix": "",
+                                        "todo": f"open it (a remote client, agent view, or `dispatch.py attach {sid}`) and "
+                                                "tell it to continue, or hand off"})
+        out.append(row)
+    signed_in = bool(isinstance(auth, dict) and auth.get("loggedIn"))
+    mcp = []
+    for line in (mcp_text or "").splitlines():
+        if MCP_SIGN_IN.search(line) and ":" in line:
+            mcp.append(line.split(":", 1)[0].strip())
+    return {"auth": {"loggedIn": signed_in, "checked": auth is not None,
+                     "todo": "" if signed_in else "run `claude` in a terminal, then type /login"},
+            "mcp_needs_sign_in": mcp, "projects": out,
+            "problems": sum(len(r["problems"]) for r in out) + (0 if signed_in else 1) + len(mcp)}
+
+
+def _ask(question: str) -> bool:
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def cmd_health(args) -> int:
+    """`health [--fix] [--mcp]`: the primaries health check (health()), printed; --fix pins unpinned background
+    primaries and, asking first for each, adopts tab primaries into the background. Terminal only."""
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.fix and not tty and not args.yes:
+        raise Refused("--fix changes sessions, so off a terminal it needs --yes, given only when the user approved "
+                      "it: run `dispatch.py health --fix` yourself, or say so to the agent")
+    entries, error = B.fetch_agents()
+    if error:
+        raise Refused(f"cannot read sessions ({error}); nothing was checked")
+    r = health(entries, R.load(), K.pinned(), _claude_json("auth", "status"),
+               _claude_text("mcp", "list") if args.mcp else None,
+               background_route=R.setting("primary_client") == "terminal")
+    if args.json and not args.fix:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return 1 if r["problems"] else 0
+    a = r["auth"]
+    print("Claude CLI: " + ("signed in" if a["loggedIn"] else
+                            ("NOT signed in: " + a["todo"]) if a["checked"] else "sign-in state unknown"))
+    for name in r["mcp_needs_sign_in"]:
+        print(f"MCP server {name} needs signing in: run `claude`, type /mcp, and pick it")
+    for row in r["projects"]:
+        names = ", ".join(f"{p['name']} ({p['kind'] or '?'}, {p['state'] or '?'})" for p in row["primaries"]) or "none"
+        print(f"{'OK ' if not row['problems'] else '!! '} {row['project']}: {names}")
+        for p in row["problems"]:
+            print(f"     - {p['what']}" + (f"; {p['todo']}" if p.get("todo") else
+                                         f"; --fix will {p['fix']} it" if p["fix"] and not args.fix else ""))
+            if not args.fix or not p["fix"]:
+                continue
+            if p["fix"] == "pin":
+                err = K.set_pin(p["id"])
+                if not err:
+                    key, rec = R.record_for(R.load(), {"id": p["id"]})
+                    if rec is not None:
+                        R.update(key, pinned=True)
+                print("       " + ("pinned" if not err else f"not pinned: {err}"))
+            elif p["fix"] == "adopt" and tty and _ask(f"       Move {p['name']} into the background now (close its tab after)?"):
+                rc = main(["adopt", p["id"], "--role", R.PRIMARY])
+                print("       " + ("adopted: close its tab" if rc == 0 else "not adopted (see above)"))
+    if not r["projects"]:
+        print("no primaries recorded: dispatch has not started any")
+    return 1 if r["problems"] else 0
 
 
 def cmd_attach(args) -> int:
@@ -3282,6 +3421,15 @@ def parser() -> argparse.ArgumentParser:
                     "not be resumed; resume nothing")
     on_host(rv, "run revive")
     common(rv)
+    he = sub.add_parser("health", help="each project's primary: one running, in the background, pinned, Remote "
+                        "Control on, its turn not ended; and the CLI signed in. --fix pins (terminal only)")
+    he.add_argument("--fix", action="store_true", help="pin unpinned background primaries; offer to adopt tab "
+                    "primaries (asks first; terminal only)")
+    he.add_argument("--mcp", action="store_true", help="also list MCP servers that need signing in (`claude mcp "
+                    "list`, which starts each server once)")
+    he.add_argument("--yes", action="store_true", help="with --fix off a terminal: the user approved it (pins only; "
+                    "adopting a tab is asked at a terminal)")
+    he.add_argument("--json", action="store_true")
     wi = sub.add_parser("_stop-when-idle", help=argparse.SUPPRESS)
     wi.add_argument("id")
     wi.add_argument("--timeout-minutes", type=float)
@@ -3302,7 +3450,7 @@ def main(argv=None) -> int:
                 "done": cmd_done, "pr": cmd_done, "stop-finished": cmd_stop_finished, "naming": cmd_naming,
                 "close": cmd_close, "sweep": cmd_sweep, "archive": cmd_archive, "label": cmd_label,
                 "revive": cmd_revive, "board": cmd_board, "status": cmd_board, "adopt": cmd_adopt,
-                "pin": cmd_pin, "unpin": cmd_pin, "attach": cmd_attach, "plan": cmd_plan,
+                "pin": cmd_pin, "unpin": cmd_pin, "attach": cmd_attach, "plan": cmd_plan, "health": cmd_health,
                 "_stop-when-idle": cmd_stop_when_idle}[args.cmd](args)
     except GrantRefused as e:
         print(str(e), file=sys.stderr)

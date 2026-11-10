@@ -15,6 +15,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -74,13 +76,13 @@ def github_repo(folder) -> str | None:
     return m.group("repo") if m else None
 
 
-def repos_for(folders) -> list:
+def repos_for(folders, repo_of=None) -> list:
     """The distinct GitHub repositories of `folders` (None stands for 'whatever core picks by default')."""
     out, seen = [], set()
     for f in list(folders)[:MAX_DIRS * 4]:
         if not f or not os.path.isdir(str(f)):
             continue
-        repo = github_repo(f)
+        repo = (repo_of or github_repo)(f)
         if repo and repo.lower() not in seen:
             seen.add(repo.lower())
             out.append(repo)
@@ -97,13 +99,13 @@ def _json(cwd, *argv, runner=run_core):
         return None
 
 
-def fetch(folders, with_work: bool = False, runner=run_core) -> dict:
+def fetch(folders, with_work: bool = False, runner=run_core, repo_of=None) -> dict:
     """{"owner": [rows], "work": [rows]}: the open owner steps (most-blocked first) and, with_work, the open
     work items, over the repositories of `folders` plus core's default repository."""
     empty = {"owner": [], "work": []}
     if not enabled():
         return empty
-    repos = repos_for(folders)
+    repos = repos_for(folders, repo_of)
     cwd = next((str(f) for f in folders if f and os.path.isdir(str(f))), None)
     jobs = [("owner", ["owner", "list", "--repo", r]) for r in repos] + [("owner", ["owner", "list"])]
     if with_work:
@@ -120,6 +122,71 @@ def fetch(folders, with_work: bool = False, runner=run_core) -> dict:
                 out[kind].append(item)
     out["owner"].sort(key=lambda r: (-int(r.get("blocked") or 0), r.get("last_asked") or 0, str(r.get("ref"))))
     return out
+
+
+DEFAULT_TTL_S = 60.0
+
+
+def cache_ttl() -> float:
+    """Seconds a served queue is reused before a background refresh (GNOMONKIT_DISPATCH_BOARD_QUEUE_TTL)."""
+    try:
+        return max(1.0, float(os.environ.get("GNOMONKIT_DISPATCH_BOARD_QUEUE_TTL", "")))
+    except ValueError:
+        return DEFAULT_TTL_S
+
+
+class CachedQueue:
+    """The owner queue for a long-running server: `get(folders)` never blocks on a lookup. It returns the last
+    good copy at once (stale-while-revalidate); a copy older than `ttl` starts one background refresh. Before
+    the first refresh lands the queue is empty and `loading` is true. A failed refresh keeps the last good
+    copy and records `error`. The git remote of each folder is looked up once per process."""
+
+    def __init__(self, ttl: float | None = None, fetcher=fetch, clock=time.monotonic):
+        self.ttl = cache_ttl() if ttl is None else ttl
+        self._fetch, self._clock = fetcher, clock
+        self._lock = threading.Lock()
+        self._data = None
+        self._at = 0.0
+        self._error = None
+        self._thread = None
+        self._repos = {}
+
+    def _repo_of(self, folder):
+        key = str(folder)
+        if key not in self._repos:
+            self._repos[key] = github_repo(folder)
+        return self._repos[key]
+
+    def _refresh(self, folders) -> None:
+        try:
+            data = self._fetch(folders, with_work=True, repo_of=self._repo_of)
+            err = None
+        except Exception as e:    # a refresh must never take the server down
+            data, err = None, e.__class__.__name__
+        with self._lock:
+            if data is not None:
+                self._data, self._error = data, None
+            else:
+                self._error = err
+            self._at = self._clock()
+            self._thread = None
+
+    def get(self, folders) -> dict:
+        folders = list(folders)
+        with self._lock:
+            stale = self._data is None or self._clock() - self._at >= self.ttl
+            if stale and self._thread is None and enabled():
+                self._thread = threading.Thread(target=self._refresh, args=(folders,), daemon=True)
+                self._thread.start()
+            have = self._data
+            return {"owner": list((have or {}).get("owner") or []), "work": list((have or {}).get("work") or []),
+                    "loading": have is None and enabled(), "error": self._error}
+
+    def wait(self, timeout: float = 5.0) -> None:
+        """Block until the running refresh (if any) ends. For tests and scripted checks."""
+        t = self._thread
+        if t is not None:
+            t.join(timeout)
 
 
 def items_for(session_name: str, session_id: str, items: list) -> list:

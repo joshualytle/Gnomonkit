@@ -557,3 +557,68 @@ def test_make_scratch_records_the_session(env):
     assert r.returncode == 0, r.stderr
     marker = json.loads((Path(r.stdout.strip()) / ".gnomonkit-made.json").read_text(encoding="utf-8"))
     assert marker["session"] == "sess-q"
+
+
+# ---- what still runs for a worktree a cleanup removes ------------------------------------------
+def _wt_item(path, cls="safe"):
+    return {"id": "abcd1234", "kind": "worktree", "class": cls, "reason": "clean", "owner": None,
+            "owner_name": None, "project": None, "path": str(path), "repo": str(path), "target": "main"}
+
+
+def test_running_for_names_an_editor_window_and_a_language_server_but_not_a_sibling(tmp_path):
+    from interjector import cleanup as C
+    wt = tmp_path / "proj.worktrees" / "wt-1"
+    sib = tmp_path / "proj.worktrees" / "wt-10"
+    procs = [
+        {"pid": 11, "name": "Code.exe", "cmd": 'Code.exe "%s"' % wt, "cwd": ""},
+        {"pid": 12, "name": "dart.exe", "cmd": "dart language-server --root=%s" % wt, "cwd": ""},
+        {"pid": 13, "name": "node", "cmd": "node tsserver.js", "cwd": str(wt / "src")},
+        {"pid": 14, "name": "dart.exe", "cmd": "dart language-server --root=%s" % sib, "cwd": ""},
+        {"pid": 15, "name": "python", "cmd": "python build.py %s" % wt, "cwd": ""},      # not a server
+        {"pid": 16, "name": "node", "cmd": "node tsserver.js", "cwd": str(sib)},
+    ]
+    found = C.running_for(str(wt), procs)
+    assert [(f["pid"], f["what"]) for f in found] == [(11, "editor window"), (12, "language server"),
+                                                      (13, "language server")]
+    hint = C.stop_hint(found)
+    assert "pid 12" in hint and "close the editor window" in hint and "12" in hint.rsplit(":", 1)[1]
+
+
+def test_note_running_reads_processes_once_and_only_for_worktrees_a_run_removes(tmp_path, monkeypatch):
+    from interjector import cleanup as C
+    wt = tmp_path / "wt-a"
+    calls = []
+
+    def fake():
+        calls.append(1)
+        return [{"pid": 21, "name": "dart", "cmd": "dart language-server %s" % wt, "cwd": ""}]
+
+    monkeypatch.setattr(C, "processes", fake)
+    assert C.note_running([{"kind": "branch", "class": "safe"}]) and calls == []      # nothing to check
+    review = _wt_item(wt, cls="review")
+    C.note_running([review])
+    assert calls == [] and "running" not in review                                   # kept, so not asked
+    safe = _wt_item(wt)
+    C.note_running([safe, _wt_item(tmp_path / "other")])
+    assert calls == [1] and safe["running"][0]["pid"] == 21
+    assert "still running for it" in C.describe(safe)
+
+
+def test_execute_names_the_language_server_left_running_and_hints_when_a_file_is_held(tmp_path, monkeypatch):
+    from interjector import cleanup as C
+    wt, held = tmp_path / "wt-b", tmp_path / "wt-c"
+    monkeypatch.setattr(C, "processes",
+                        lambda: [{"pid": 31, "name": "dart", "cmd": "dart language-server %s" % wt, "cwd": ""}])
+    monkeypatch.setattr(C, "_audit", lambda *a, **k: None)
+
+    def act(ctx, it, holder):
+        if it["path"] == str(held):
+            raise PermissionError(13, "in use")
+        return "moved to somewhere"
+
+    monkeypatch.setattr(C, "_act", act)
+    a, b = _wt_item(wt), _wt_item(held)
+    b["id"] = "ffff0000"
+    out = C.execute(C.Ctx(entries=[], store={}, fetch=False), [], [a, b])
+    assert out[0]["result"].startswith("moved to somewhere; still running for it: language server dart (pid 31)")
+    assert out[1]["result"].startswith("error: PermissionError") and C.HELD_HINT in out[1]["result"]

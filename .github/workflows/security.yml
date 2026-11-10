@@ -1,0 +1,65 @@
+# Standing vulnerability check: a weekly dependency audit on every copy of the repository, and CodeQL
+# code scanning where GitHub offers it for free (a public repository).
+#
+# Every pull request already gets the dependency audit and gitleaks in gates.yml; this workflow adds
+# the schedule (an advisory published after a merge still fails a run) and code scanning on pull
+# requests, on pushes to main (the release commits) and weekly.
+#
+# CodeQL runs only when the repository is public. On a private repository code scanning needs a paid
+# GitHub Code Security licence, and the upload would fail; the dependency audit still runs there.
+# Results land under the repository's Security tab (Code scanning), so they need no secret and no
+# repository setting beyond what a public repository has by default. Like gates.yml it keeps to
+# GitHub-hosted Linux, short timeouts and one job per check.
+name: security
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Pull requests run this audit in gates.yml, and a merge changes nothing it reads, so here it runs on
+  # the schedule (and by hand) only.
+  dependency-audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: pip-audit (pinned CI packages)
+        run: |
+          python3 -m pip install --quiet --user --disable-pip-version-check pip-audit==2.10.1
+          python3 -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
+
+  codeql:
+    if: github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        with:
+          languages: python, actions
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1

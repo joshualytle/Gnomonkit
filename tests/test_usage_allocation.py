@@ -186,6 +186,41 @@ def test_show_lists_shares_and_use(home, monkeypatch, work, capsys):
     assert "alpha" in out and "450 tokens of 500 tokens" in out and "warn" in out
 
 
+def plan_meter(seven, reset):
+    os.makedirs(os.path.dirname(U.meter_path()), exist_ok=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(reset))
+    Path(U.meter_path()).write_text(json.dumps({"v": 1, "at": int(time.time() * 1000), "limits": [
+        {"kind": "seven_day", "percentUsed": seven, "resetsAt": stamp}]}), encoding="utf-8")
+
+
+def test_show_a_plan_budget_from_the_meter(home, work, capsys):
+    os.makedirs(home)
+    Path(U.alloc_path()).write_text('version = 1\n[budget]\nweekly = 50\nunit = "plan"\n[[project]]\n'
+                                    'folder = %s\nshare = 100\n' % json.dumps(str(work / "alpha")), encoding="utf-8")
+    transcript(work / "alpha", 750_000)
+    transcript(work / "beta", 250_000)
+    reset = (int(time.time()) // 60) * 60 + 2 * 86400
+    plan_meter(40, reset)
+    assert cli("usage", "show", "--json") == 0
+    r = json.loads(capsys.readouterr().out)
+    assert r["source"] == "meter" and r["plan_pct"] == 40 and r["meter"]["seven_day"]["pct"] == 40
+    assert r["week"] == U.plan_id(reset)
+    [p] = r["projects"]
+    assert abs(p["used"] - 30) < 1e-6 and p["cap"] == 50 and p["state"] == "ok"
+    assert cli("usage") == 0
+    out = capsys.readouterr().out
+    assert "Plan meter: 7-day limit 40.0% used" in out and "30.0% of 50.0%" in out
+
+
+def test_a_plan_budget_above_100_is_refused(home, monkeypatch):
+    at_terminal(monkeypatch, WORD + "\n")
+    assert cli("usage", "budget", "150", "plan") == 2
+    assert not os.path.exists(U.alloc_path())
+    at_terminal(monkeypatch, WORD + "\n")
+    assert cli("usage", "budget", "60", "plan") == 0
+    assert U.load().unit == "plan"
+
+
 def test_show_with_no_file(home, capsys):
     assert cli("usage") == 0
     assert "no project is limited" in capsys.readouterr().out

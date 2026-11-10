@@ -1,7 +1,6 @@
 """Per-project usage allocation: the allocation file, the weekly count and its cache.
 
-Shared by the UserPromptSubmit hook (usage_allocation.py) and `gnomonkit usage`. See
-docs/specs/2026-10-29-usage-allocation-design.md.
+Shared by the UserPromptSubmit hook (usage_allocation.py) and `gnomonkit usage`.
 
 The allocation file is ~/.gnomonkit/usage-allocation.toml (GNOMONKIT_HOME moves it): a weekly budget in
 API-equivalent dollars or tokens, a share in percent per project folder, and lifts written by `gnomonkit
@@ -9,6 +8,12 @@ usage lift`. Use is counted from Claude Code's transcripts the way the effective
 section counts it (each API message id once, its largest usage, priced with that module's table), per
 UTC ISO week, and cached in ~/.gnomonkit/usage-allocation.cache.json so a prompt reads only what was
 appended since the last scan.
+
+With `unit = "plan"` the budget is a percent of the plan's own 7-day limit. The reading comes from
+~/.gnomonkit/plan-meter.json, written by a Claude Code mod from its `session.measure` event (a settings
+hook is never told the meter; the spec has the file's shape); the week is then the plan's 7-day window. Where no reading for the current window
+exists (an API key, a Claude Code without mods, a window that ran out) the count falls back to the
+transcript estimate, priced at the percent per API-equivalent dollar the last reading showed.
 
 Nothing here raises to the hook on a bad file: the loaders report a status, and the hook treats anything
 but a clean count as "don't block".
@@ -25,14 +30,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 
 VERSION = 1
-UNITS = ("usd", "tokens")
+UNITS = ("usd", "tokens", "plan")
 WARN_AT = 0.8
 BLOCK_AT = 1.0
 RESCAN_S = 30              # the hook rescans at most this often
 SCAN_LIMIT_S = 2.0         # and stops a scan after this long, carrying on at the next prompt
 CHUNK = 4 << 20            # bytes read at a time
-CACHE_V = 1
+CACHE_V = 2
 WEEK_ENDS = "Monday 00:00 UTC"
+WEEK_S = 7 * 86400
+METER_V = 1
 
 
 # ---- where things live -------------------------------------------------------------------------
@@ -47,6 +54,10 @@ def alloc_path() -> str:
 
 def cache_path() -> str:
     return os.path.join(gnomonkit_home(), "usage-allocation.cache.json")
+
+
+def meter_path() -> str:
+    return os.path.join(gnomonkit_home(), "plan-meter.json")
 
 
 def claude_projects() -> str:
@@ -76,16 +87,84 @@ def week_start(now: float | None = None) -> float:
     return monday.timestamp()
 
 
-def ts_week(ts: str) -> str | None:
-    """The UTC ISO week of a transcript timestamp, or None when it doesn't parse."""
+def ts_epoch(ts) -> float | None:
+    """A transcript or meter timestamp (ISO 8601) as epoch seconds, or None when it doesn't parse."""
     try:
         d = dt.datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
     except (AttributeError, ValueError):
         return None
     if d.tzinfo is None:
         d = d.replace(tzinfo=dt.timezone.utc)
-    y, w, _ = d.astimezone(dt.timezone.utc).isocalendar()
-    return "%04d-W%02d" % (y, w)
+    return d.timestamp()
+
+
+def ts_week(ts: str) -> str | None:
+    """The UTC ISO week of a transcript timestamp, or None when it doesn't parse."""
+    t = ts_epoch(ts)
+    return None if t is None else week_id(t)
+
+
+def iso_week_bounds(week: str) -> tuple:
+    """(start, end) epoch seconds of a "YYYY-Www" week id."""
+    y, w = week.split("-W")
+    start = dt.datetime.fromisocalendar(int(y), int(w), 1).replace(tzinfo=dt.timezone.utc).timestamp()
+    return start, start + WEEK_S
+
+
+def utc_text(t: float) -> str:
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+# ---- the plan meter ----------------------------------------------------------------------------
+def read_meter(now: float | None = None, path: str | None = None) -> dict:
+    """{kind: {"pct", "resets", "at"}} for each window the meter file holds a live reading of (its reset
+    still ahead); {} for a missing, unreadable or malformed file. Kinds: five_hour, seven_day."""
+    now = time.time() if now is None else now
+    try:
+        with open(path or meter_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict) or d.get("v") != METER_V or not isinstance(d.get("limits"), list):
+        return {}
+    at = d["at"] / 1000 if _num(d.get("at")) else None
+    out = {}
+    for r in d["limits"]:
+        if not isinstance(r, dict) or r.get("kind") not in ("five_hour", "seven_day"):
+            continue
+        pct, resets = r.get("percentUsed"), ts_epoch(r.get("resetsAt"))
+        if not (_num(pct) and pct >= 0) or resets is None or resets <= now:
+            continue
+        resets = round(resets / 60) * 60.0      # one window, whatever seconds a response stamps on it
+        out[r["kind"]] = {"pct": float(pct), "resets": resets, "at": at}
+    return out
+
+
+def plan_id(end: float) -> str:
+    """The id of the plan window that resets at `end`: its cache's key and its lifts' week."""
+    return "plan-" + dt.datetime.fromtimestamp(end, dt.timezone.utc).strftime("%Y-%m-%dT%H%MZ")
+
+
+def window(alloc: "Alloc", now: float | None = None, meter: dict | None = None, carry: dict | None = None):
+    """(id, start, end, source) of the week a budget counts in. A usd or tokens budget: the UTC ISO week,
+    source None. A plan budget: the 7-day window of a live meter reading (source "meter"); without one, the
+    last window seen rolled forward a week at a time, or never seen the ISO week (source "estimate")."""
+    now = time.time() if now is None else now
+    if alloc.unit == "plan":
+        seven = (meter or {}).get("seven_day")
+        if seven:
+            end = seven["resets"]
+            return plan_id(end), end - WEEK_S, end, "meter"
+        last = (carry or {}).get("reset")
+        if _num(last):
+            end = float(last)
+            if end <= now:
+                end += WEEK_S * (int((now - end) // WEEK_S) + 1)
+            return plan_id(end), end - WEEK_S, end, "estimate"
+        wid = week_id(now)
+        return (wid,) + iso_week_bounds(wid) + ("estimate",)
+    wid = week_id(now)
+    return (wid,) + iso_week_bounds(wid) + (None,)
 
 
 # ---- the allocation file -----------------------------------------------------------------------
@@ -141,6 +220,8 @@ def check(data) -> list:
             problems.append("budget.weekly must be a number, 0 or more")
         if b.get("unit", "usd") not in UNITS:
             problems.append("budget.unit must be one of %s" % ", ".join(UNITS))
+        elif b.get("unit") == "plan" and _num(b.get("weekly")) and b["weekly"] > 100:
+            problems.append("a plan budget is a percent of the plan's 7-day limit, at most 100")
     projects = data.get("project", [])
     total = 0.0
     seen = set()
@@ -209,22 +290,32 @@ def _effectiveness():
     return _EFF
 
 
-def new_state(week: str) -> dict:
-    return {"v": CACHE_V, "week": week, "files": {}, "turns": {}, "warned": [], "scanned_at": 0, "complete": False}
+def new_state(week: str, start: float | None = None, end: float | None = None, carry: dict | None = None) -> dict:
+    """An empty cache for the week `week`, counting turns from `start` up to `end` (an ISO week id's own
+    bounds when left out). `carry` outlives the week: the last plan window seen and its percent per dollar."""
+    if start is None or end is None:
+        start, end = iso_week_bounds(week)
+    return {"v": CACHE_V, "week": week, "start": start, "end": end, "files": {}, "turns": {}, "warned": [],
+            "scanned_at": 0, "complete": False, "carry": dict(carry or {})}
 
 
-def load_state(week: str, path: str | None = None) -> dict:
-    """The cache for `week`; a missing, unreadable or other-week cache starts over."""
+def load_state(week: str, path: str | None = None, start: float | None = None, end: float | None = None) -> dict:
+    """The cache for `week`; a missing, unreadable or other-week cache starts over, keeping its carry."""
+    carry = {}
     try:
         with open(path or cache_path(), encoding="utf-8") as fh:
             s = json.load(fh)
+        if isinstance(s, dict) and isinstance(s.get("carry"), dict):
+            carry = s["carry"]
         if isinstance(s, dict) and s.get("v") == CACHE_V and s.get("week") == week and isinstance(
-                s.get("files"), dict) and isinstance(s.get("turns"), dict):
+                s.get("files"), dict) and isinstance(s.get("turns"), dict) and _num(s.get("start")) and _num(
+                s.get("end")):
             s.setdefault("warned", [])
+            s.setdefault("carry", {})
             return s
     except (OSError, ValueError):
         pass
-    return new_state(week)
+    return new_state(week, start, end, carry)
 
 
 def save_state(state: dict, path: str | None = None) -> None:
@@ -332,10 +423,9 @@ def scan(state: dict, projects: str | None = None, now: float | None = None, lim
     False when the time limit stopped it (the offsets saved say where to carry on)."""
     now = time.time() if now is None else now
     t0 = time.monotonic()
-    week = state["week"]
+    start, end_at = state["start"], state["end"]
     files = state["files"]
-    for path, size, mtime in sorted(transcripts(projects or claude_projects(), week_start(now)),
-                                    key=lambda x: x[2]):
+    for path, size, mtime in sorted(transcripts(projects or claude_projects(), start), key=lambda x: x[2]):
         f = files.get(path)
         if f is None or size < f["offset"]:         # new, or shrunk (replaced): read it from the start
             f = files[path] = {"offset": 0, "size": 0, "mtime": 0, "cwd": ""}
@@ -358,7 +448,8 @@ def scan(state: dict, projects: str | None = None, now: float | None = None, lim
                             continue
                         if t[1]:
                             f["cwd"] = t[1]
-                        if ts_week(t[2]) == week:
+                        at = ts_epoch(t[2])
+                        if at is not None and start <= at < end_at:
                             _record(state, t, f["cwd"])
                     f["offset"] += end + 1
                     fh.seek(f["offset"])
@@ -379,12 +470,13 @@ def scan(state: dict, projects: str | None = None, now: float | None = None, lim
 def amount(row: list, unit: str) -> float:
     if unit == "tokens":
         return float(sum(row[1:5]))
-    return float(row[8] or 0)
+    return float(row[8] or 0)       # usd, and plan (apportioned by dollars)
 
 
 def totals(state: dict, alloc: Alloc) -> dict:
     """{project folder as written: use this week, in the budget's unit}. Turns in no allocated project
-    are left out."""
+    are left out. A plan budget's use is the plan's 7-day percent (`state["plan_pct"]`, see refresh) shared
+    out by each project's part of all the dollars counted in the window; with no plan figure, 0."""
     out = {p["folder"]: 0.0 for p in alloc.projects}
     where: dict = {}
     for row in state["turns"].values():
@@ -395,23 +487,94 @@ def totals(state: dict, alloc: Alloc) -> dict:
         key = where[cwd]
         if key is not None:
             out[key] += amount(row, alloc.unit)
+    if alloc.unit == "plan":
+        pct, everything = state.get("plan_pct"), all_usd(state)
+        for k in out:
+            out[k] = pct * out[k] / everything if _num(pct) and everything > 0 else 0.0
     return out
 
 
-def refresh(now: float | None = None, limit: float | None = SCAN_LIMIT_S, force: bool = False,
-            projects: str | None = None) -> dict:
-    """The cache for this week, rescanned when it is older than RESCAN_S (or `force`) and saved."""
+def all_usd(state: dict) -> float:
+    """API-equivalent dollars of every turn counted in the window, in any folder."""
+    return sum(float(r[8] or 0) for r in state["turns"].values())
+
+
+def _plan(state: dict, meter: dict, source: str) -> None:
+    """Set state["plan_pct"], the plan's 7-day percent used, and learn or use the carry.
+
+    With a reading: the reading itself; the window's reset and, from a complete count, the percent per
+    dollar are kept for later. Without one: the dollars counted times the last percent per dollar, or None
+    (nothing known, so nothing is limited)."""
+    carry = state.setdefault("carry", {})
+    if source == "meter":
+        pct = meter["seven_day"]["pct"]
+        carry["reset"] = state["end"]
+        usd = all_usd(state)
+        if state.get("complete") and usd > 0 and pct > 0:
+            carry["ratio"] = pct / usd
+        state["plan_pct"] = pct
+    else:
+        ratio = carry.get("ratio")
+        state["plan_pct"] = all_usd(state) * ratio if _num(ratio) and ratio > 0 else None
+
+
+def current_window(alloc: Alloc | None, now: float | None = None, meter: dict | None = None):
+    """window() for `alloc` with the live meter and the cache's carry; the ISO week when alloc is None."""
     now = time.time() if now is None else now
-    state = load_state(week_id(now))
+    if alloc is None or alloc.unit != "plan":
+        wid = week_id(now)
+        return (wid,) + iso_week_bounds(wid) + (None,)
+    carry = {}
+    try:
+        with open(cache_path(), encoding="utf-8") as fh:
+            old = json.load(fh)
+        if isinstance(old, dict) and isinstance(old.get("carry"), dict):
+            carry = old["carry"]
+    except (OSError, ValueError):
+        pass
+    return window(alloc, now, read_meter(now) if meter is None else meter, carry)
+
+
+def refresh(now: float | None = None, limit: float | None = SCAN_LIMIT_S, force: bool = False,
+            projects: str | None = None, alloc: Alloc | None = None, meter: dict | None = None) -> dict:
+    """The cache for this week, rescanned when it is older than RESCAN_S (or `force`) and saved.
+
+    `alloc` picks the week: a plan budget counts in the plan's 7-day window. The state says where its
+    figures came from: "source" (None, "meter" or "estimate"), "meter" (the live readings) and, for a plan
+    budget, "plan_pct"."""
+    now = time.time() if now is None else now
+    plan = alloc is not None and alloc.unit == "plan"
+    meter = (read_meter(now) if meter is None else meter) if plan else {}
+    wid, start, end, source = current_window(alloc, now, meter)
+    state = load_state(wid, start=start, end=end)
     if force or not state.get("complete") or now - float(state.get("scanned_at") or 0) >= RESCAN_S:
         scan(state, projects, now, limit)
-        save_state(state)
+    if plan:
+        _plan(state, meter, source)
+    save_state(state)
+    state["source"], state["meter"] = source, meter
     return state
+
+
+def ends_text(state: dict) -> str:
+    """When the counted week ends, in words."""
+    if str(state.get("week", "")).startswith("plan-"):
+        return "the plan's 7-day limit resets, %s" % utc_text(state["end"])
+    return WEEK_ENDS
 
 
 # ---- words -------------------------------------------------------------------------------------
 def fmt(v: float, unit: str) -> str:
+    if unit == "plan":
+        return "%.1f%%" % v
     return "{:,} tokens".format(int(round(v))) if unit == "tokens" else "%.2f USD" % v
+
+
+def budget_text(alloc: Alloc) -> str:
+    """The weekly budget as the notices name it."""
+    if alloc.unit == "plan":
+        return "plan's 7-day limit" if alloc.budget >= 100 else "%g%% of the plan's 7-day limit" % alloc.budget
+    return "%s budget" % fmt(alloc.budget, alloc.unit)
 
 
 def label(folder: str) -> str:

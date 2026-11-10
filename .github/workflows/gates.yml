@@ -89,8 +89,15 @@ jobs:
 
       - name: tests
         run: |
-          python3 -m pip install --quiet --user --disable-pip-version-check pytest==8.4.2 pyyaml==6.0.3
+          python3 -m pip install --quiet --user --disable-pip-version-check -r .github/requirements-ci.txt
           python3 -m pytest -q
+
+      # Known vulnerabilities in the pinned packages above (the plugins use the standard library only).
+      # security.yml runs the same audit weekly, so an advisory published later is caught without a PR.
+      - name: dependency audit (pip-audit)
+        run: |
+          python3 -m pip install --quiet --user --disable-pip-version-check pip-audit==2.10.1
+          python3 -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
 
       # Validates every Bench scenario and builds its repos. Never calls Claude, so it costs no usage.
       # A checkout older than the first release that shipped bench/ skips this.

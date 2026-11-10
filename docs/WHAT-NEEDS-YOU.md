@@ -93,6 +93,7 @@ rely on these keys; new keys may be added, none is renamed or removed without a 
 | `hosts[]` | `host`, `error`, `sessions[]` (same keys, fewer), `revive_summary`, `revived`, `revive_error` |
 | `owner_queue[]` | `ref`, `title`, `command`, `detail`, `url`, `blocked` (sessions blocked), `sessions` (their names), `last_asked`, `last_asked_age` |
 | `open_work[]` | `repo`, `number`, `state`, `title`, `stale` |
+| `loading`, `queue_error` | only from `board --serve`, which answers from its last copy of the owner queue and refreshes it in the background every 60 s (`GNOMONKIT_DISPATCH_BOARD_QUEUE_TTL` sets the seconds). `loading` is `true` until the first refresh lands, with `owner_queue` and `open_work` empty meanwhile; `queue_error` is why the last refresh failed (the previous copy is kept), else `null`. `board --json` looks the queue up itself and has neither key. |
 
 ## Archiving what finished
 

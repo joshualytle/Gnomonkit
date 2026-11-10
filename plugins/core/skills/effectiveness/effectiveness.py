@@ -205,7 +205,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-VERSION = "0.30.1"
+VERSION = "0.30.2"
 SCAN_VERSION = 12              # bump when scan_file's output changes; old cache entries are ignored
 LINE_CAP = 2_000_000
 CHARS_PER_TOKEN = 4
@@ -1956,7 +1956,11 @@ def readiness(sessions: dict, summaries: dict, cutoff_iso: str, sample_path: Pat
 # cache read). Cache writes are 1.25x input for the 5-minute TTL and 2x for the 1-hour TTL; cache reads
 # differ by model. First-party API rates as published (Anthropic pricing, checked 2026-10). A model not
 # listed here gets cost null, never a guess. "long" is a higher tier for prompts above a token count.
+# Checked against Anthropic public pricing page 2026-11-09 (per MTok: input, output, 5m write, 1h write, read).
+# Retired models (Opus 4/4.1, Sonnet 4) are left out: they count as unpriced.
 MODEL_PRICES = {
+    "claude-fable-5-2":  (8.00, 40.00, 10.00, 16.00, 0.20),
+    "claude-mythos-5-2": (8.00, 40.00, 10.00, 16.00, 0.20),
     "claude-fable-5-1":  (10.00, 50.00, 12.50, 20.00, 0.25),
     "claude-mythos-5-1": (10.00, 50.00, 12.50, 20.00, 0.25),
     "claude-fable-5":    (10.00, 50.00, 12.50, 20.00, 1.00),
@@ -1966,9 +1970,11 @@ MODEL_PRICES = {
     "claude-opus-4-8":   (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-7":   (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-6":   (5.00, 25.00, 6.25, 10.00, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 4.00, 0.20),
+    "claude-opus-4-5":   (5.00, 25.00, 6.25, 10.00, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 4.00, 0.10),
     "claude-sonnet-5":   (2.00, 10.00, 2.50, 4.00, 0.20),
     "claude-sonnet-4-6": (3.00, 15.00, 3.75, 6.00, 0.30),
+    "claude-sonnet-4-5": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-haiku-5-5":  (0.10, 0.50, 0.125, 0.20, 0.01),
     "claude-haiku-4-5":  (1.00, 5.00, 1.25, 2.00, 0.10),
 }

@@ -3,7 +3,9 @@
 
 The user gives projects a share of a weekly budget in ~/.gnomonkit/usage-allocation.toml (`gnomonkit
 usage`, in a terminal). For a prompt in a project with a share, this counts the project's use this UTC
-ISO week from the transcripts (gk_usage, cached so only new lines are read) and:
+ISO week from the transcripts (gk_usage, cached so only new lines are read), or for a budget in percent of
+the plan's 7-day limit (unit "plan") reads the plan's own meter where a mod saved a reading and
+counts in that 7-day window, falling back to the transcript estimate where there is none, and:
 
   * from 80% of the share: tells the user and the agent, once per session per week;
   * at 100%: blocks the prompt (exit 2, the reason on stderr, which Claude Code shows the user), unless
@@ -31,23 +33,28 @@ def _gk(*args: str) -> str:
     return 'python "%s" ' % script + " ".join('"%s"' % a if " " in a else a for a in args)
 
 
-def warn_text(alloc, st: dict, week: str) -> str:
+def _source(state: dict) -> str:
+    return {"meter": ", from the plan's meter", "estimate": ", estimated from the transcripts"}.get(
+        state.get("source"), "")
+
+
+def warn_text(alloc, st: dict, state: dict) -> str:
     import gk_usage as U
-    return ("GNOMONKIT usage: %s has used %d%% of its weekly share (%s of %s, %g%% of the %s budget, week %s). "
+    return ("GNOMONKIT usage: %s has used %d%% of its weekly share (%s of %s, %g%% of the %s, week %s%s). "
             "New prompts here stop at 100%% until the week ends (%s) or the user lifts it with `%s` in a "
             "terminal." % (st["label"], int(st["fraction"] * 100), U.fmt(st["used"], alloc.unit),
-                           U.fmt(st["cap"], alloc.unit), st["share"], U.fmt(alloc.budget, alloc.unit), week,
-                           U.WEEK_ENDS, _gk("usage", "lift", st["folder"])))
+                           U.fmt(st["cap"], alloc.unit), st["share"], U.budget_text(alloc), state["week"],
+                           _source(state), U.ends_text(state), _gk("usage", "lift", st["folder"])))
 
 
-def block_text(alloc, st: dict, week: str) -> str:
+def block_text(alloc, st: dict, state: dict) -> str:
     import gk_usage as U
-    return ("GNOMONKIT usage: %s has used its weekly share: %s of %s (%g%% of the %s budget, week %s). New "
+    return ("GNOMONKIT usage: %s has used its weekly share: %s of %s (%g%% of the %s, week %s%s). New "
             "prompts in this project are stopped until the week ends (%s). To go on anyway, run this yourself "
             "in a terminal: `%s` (for this week), or change the share with `%s`."
             % (st["label"], U.fmt(st["used"], alloc.unit), U.fmt(st["cap"], alloc.unit), st["share"],
-               U.fmt(alloc.budget, alloc.unit), week, U.WEEK_ENDS, _gk("usage", "lift", st["folder"]),
-               _gk("usage", "allow", st["folder"], "<percent>")))
+               U.budget_text(alloc), state["week"], _source(state), U.ends_text(state),
+               _gk("usage", "lift", st["folder"]), _gk("usage", "allow", st["folder"], "<percent>")))
 
 
 def decide(payload: dict, now: float | None = None):
@@ -61,11 +68,15 @@ def decide(payload: dict, now: float | None = None):
     project = alloc.project_for(cwd)
     if project is None:
         return None
-    state = U.refresh(now)
+    state = U.refresh(now, alloc=alloc)
+    if alloc.unit == "plan" and not state.get("complete"):
+        # A plan figure is shared out by each project's part of the dollars counted; a part-read count
+        # could give this project too large a part, so it waits for the scan to finish.
+        return None
     week = state["week"]
     st = U.status(alloc, project, U.totals(state, alloc).get(project["folder"], 0.0), week)
     if st["state"] == "blocked":
-        return "block", block_text(alloc, st, week)
+        return "block", block_text(alloc, st, state)
     if st["state"] == "warn":
         sid = str(payload.get("session_id") or "")
         if sid and sid in state["warned"]:
@@ -73,7 +84,7 @@ def decide(payload: dict, now: float | None = None):
         if sid:
             state["warned"].append(sid)
             U.save_state(state)
-        return "warn", warn_text(alloc, st, week)
+        return "warn", warn_text(alloc, st, state)
     return None
 
 

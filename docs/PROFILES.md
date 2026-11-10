@@ -57,7 +57,7 @@ laptop's machine profile (`shell = "bash"`) wins there, and only there.
 personal machine and a work machine, and a personal profile synced from one must not decide it for
 the other. A `kind` in the personal profile is ignored.
 
-Five settings are also plugin settings (`claude plugin configure core@gnomonkit`). For those, the
+Six settings are also plugin settings (`claude plugin configure core@gnomonkit`). For those, the
 plugin setting wins, then its `GNOMONKIT_` environment variable, then the profile, then the default:
 
 | Plugin setting | Environment | Profile key |
@@ -252,7 +252,7 @@ client is `vscode`.
 Session titles follow a `[naming]` table in the same way: `primary` (default `"{repo}:{task}"`), `sub`
 (default `"sub:{parent}/{task}"`) and `prefix` (none by default). The fields, the rules a scheme must
 keep and what happens when it breaks one are in
-[session names](../plugins/interjector/README.md#session-names-and-the-board). Add the table by hand;
+[session names](../plugins/interjector/README.md#the-orchestrator-off-by-default). Add the table by hand;
 a `GNOMONKIT_NAMING_PRIMARY`, `_SUB` or `_PREFIX` variable wins over the file.
 
 ### Usage allocation

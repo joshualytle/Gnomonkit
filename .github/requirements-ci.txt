@@ -1,0 +1,6 @@
+# The only third-party Python packages Gnomonkit's checks install: the test runner and the YAML parser
+# the skill router prefers when present (it falls back to triggers.json without it). The plugins
+# themselves use the standard library only. Read by gates.yml (tests) and audited by pip-audit in
+# gates.yml and security.yml, so a known vulnerability in a pinned version fails a check.
+pytest==9.0.3
+pyyaml==6.0.3

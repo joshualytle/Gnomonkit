@@ -221,6 +221,65 @@ try:
     code, _out, err = h.hook(h.alpha)
     check("a dollar budget blocks on the API-equivalent cost", code == 2 and "6.00 USD of 5.00 USD" in err)
 
+    # --- a plan budget: the plan's own meter, and the estimate without it ---------------------------------
+    RESET = (int(NOW) // 60) * 60 + 2 * 86400          # the 7-day window resets in two days
+
+    def meter(home, seven, five=None, reset=RESET):
+        limits = [{"kind": "seven_day", "percentUsed": seven, "resetsAt": iso(reset)},
+                  {"kind": "spend_limit", "percentUsed": 99}]
+        if five is not None:
+            limits.append({"kind": "five_hour", "percentUsed": five, "resetsAt": iso(NOW + 3600)})
+        with open(os.path.join(home.gk, "plan-meter.json"), "w", encoding="utf-8") as fh:
+            json.dump({"v": 1, "at": NOW * 1000, "limits": limits}, fh)
+
+    h = Home()
+    U = h.use()
+    h.transcript("s1", [turn("p1", h.alpha, inp=750_000), turn("p2", h.beta, inp=250_000),   # 3 + 1 USD
+                        turn("p0", h.alpha, inp=9_000_000, t=RESET - 7 * 86400 - 3600)])   # before the window
+    h.shares(100, unit="plan", alpha=50)
+    meter(h, 60, five=12.5)
+    got = U.read_meter(NOW)
+    check("the meter file gives the 5-hour and 7-day readings, and only those",
+          set(got) == {"five_hour", "seven_day"} and got["seven_day"]["pct"] == 60)
+    code, out, err = h.hook(h.alpha)
+    msg = json.loads(out) if out else {}
+    check("with a reading, a project's use is the meter shared out by its dollars (60% x 3/4 = 45% of 50%)",
+          code == 0 and "90%" in msg.get("systemMessage", "") and "45.0% of 50.0%" in msg["systemMessage"])
+    check("the notice says it came from the plan's meter and names the plan's reset",
+          "from the plan's meter" in msg["systemMessage"] and "7-day limit resets" in msg["systemMessage"])
+    with open(h.cache(), encoding="utf-8") as fh:
+        st = json.load(fh)
+    check("the week is the meter's 7-day window, so a turn before it doesn't count",
+          st["week"] == U.plan_id(RESET) and "p0" not in st["turns"])
+    check("a complete count learns the percent per dollar and the window's reset",
+          abs(st["carry"]["ratio"] - 15.0) < 1e-9 and st["carry"]["reset"] == RESET)
+    meter(h, 80)
+    code, _out, err = h.hook(h.alpha, session="s-2")
+    check("past the share by the meter: blocked (80% x 3/4 = 60.0% of 50.0%)",
+          code == 2 and "60.0% of 50.0%" in err and "plan's 7-day limit" in err)
+    h.shares(100, unit="plan", alpha=50, lifts=[(h.alpha, U.plan_id(RESET))])
+    check("a lift for this plan window lets it through", h.hook(h.alpha)[0] == 0)
+    h.shares(100, unit="plan", alpha=50)
+
+    os.remove(os.path.join(h.gk, "plan-meter.json"))
+    code, _out, err = h.hook(h.alpha, session="s-3")
+    check("without a reading the estimate takes over: 4 USD at 20% per dollar (the last reading) still blocks",
+          code == 2 and "estimated from the transcripts" in err and "60.0% of 50.0%" in err)
+    meter(h, 95, reset=NOW - 60)
+    check("a reading whose window has reset is ignored", U.read_meter(NOW) == {})
+    check("and the estimate is used in its place", h.hook(h.alpha)[0] == 2)
+    with open(os.path.join(h.gk, "plan-meter.json"), "w", encoding="utf-8") as fh:
+        fh.write("{half")
+    check("a broken meter file is no reading either", U.read_meter(NOW) == {} and h.hook(h.alpha)[0] == 2)
+
+    h = Home()
+    U = h.use()
+    h.transcript("s1", [turn("p1", h.alpha, inp=9_000_000)])
+    h.shares(100, unit="plan", alpha=10)
+    check("a plan budget with no reading ever seen limits nothing", h.hook(h.alpha) == (0, "", ""))
+    h.shares(150, unit="plan", alpha=10)
+    check("a plan budget above 100% is a problem", U.load().status == "invalid")
+
     # --- failures never block -------------------------------------------------------------------------------
     h.alloc("version = 1\n[budget\nweekly = 1\n")
     check("a malformed allocation file lets the prompt through", h.hook(h.alpha) == (0, "", ""))

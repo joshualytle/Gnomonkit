@@ -13,8 +13,9 @@ Blocks (exit 2, the reason on stderr):
       - anything in Gnomonkit's folder-trust folder, ~/.gnomonkit/trust/ (the list of repositories it trusted,
         which the session-start hook puts back, its backups of Claude Code's file, its audit log and lock);
       - the per-project usage allocation, ~/.gnomonkit/usage-allocation.toml, and its cache,
-        usage-allocation.cache.json, with their backup and temp files, wherever they are: raising a share
-        or emptying the count would lift the agent's own usage block;
+        usage-allocation.cache.json, and the saved plan meter reading, plan-meter.json, with
+        their backup and temp files, wherever they are: raising a share, emptying the count or lowering the
+        reading would lift the agent's own usage block;
   * a Bash or PowerShell command, split into commands and words the way the shell would (shell_scan.py),
     with the commands nested in $(...), here-documents, `bash -c`, `powershell -Command`, `cmd /c`,
     `script -c` and other arguments that are themselves command lines, that:
@@ -64,13 +65,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 
 PROTECTED_NAMES = (("grants.toml", "grants"), (".claude.json", "trust"), ("usage-allocation.toml", "usage"),
-                   ("usage-allocation.cache", "usage"))
+                   ("usage-allocation.cache", "usage"), ("plan-meter.json", "usage"))
 # Raw text naming a protected file, in any spelling of its folder (the fail-closed checks).
 NAMED = (
     (re.compile(r"grants\.toml", re.I), "grants"),
     (re.compile(r"\.claude\.json", re.I), "trust"),
     (re.compile(r"\.gnomonkit[\\/]+trust\b|\btrust[\\/]+state\.json", re.I), "trust-state"),
-    (re.compile(r"usage-allocation\.(?:toml|cache)", re.I), "usage"),
+    (re.compile(r"usage-allocation\.(?:toml|cache)|plan-meter\.json", re.I), "usage"),
 )
 # Windows short names: GRANTS~1.TOM, CLAUDE~1.JSO (the .claude folder's short name matches too), USAGE-~1.TOM.
 SHORT = re.compile(r"(?:^|[\\/])(grants|claude|usage-)~\d", re.I)
@@ -151,7 +152,7 @@ def protected() -> list:
     return ([(os.path.join(h, "grants.toml"), "grants") for h in gnomonkit_homes()]
             + [(os.path.join(c, ".claude.json"), "trust") for c in claude_configs()]
             + [(os.path.join(h, n), "usage") for h in gnomonkit_homes()
-               for n in ("usage-allocation.toml", "usage-allocation.cache.json")])
+               for n in ("usage-allocation.toml", "usage-allocation.cache.json", "plan-meter.json")])
 
 
 def protected_dirs() -> list:
@@ -182,7 +183,8 @@ def file_hit(target: str, cwd: str) -> str | None:
     if any(os.path.basename(f) == "grants.toml" for f in mine):
         return "grants"
     # The usage allocation, its cache, backup and temp files, wherever they are.
-    if any(n in os.path.basename(f) for f in mine for n in ("usage-allocation.toml", "usage-allocation.cache")):
+    if any(n in os.path.basename(f) for f in mine
+           for n in ("usage-allocation.toml", "usage-allocation.cache", "plan-meter.json")):
         return "usage"
     for folder, kind in protected_dirs():
         if any(f == d or f.startswith(d.rstrip("\\/") + os.sep) for f in mine for d in _forms(folder)):
@@ -701,7 +703,7 @@ def message(kind: str) -> str:
                "refuses to run for an agent). To see which are trusted: %s."
                % (_cmd("trust", "sync"), _cmd("trust", "status")))
     elif kind == "usage":
-        what = ("the per-project usage allocation (usage-allocation.toml and its cache), which holds each project "
+        what = ("the per-project usage allocation (usage-allocation.toml, its cache and the plan meter reading), which holds each project "
                 "to its share of the weekly usage budget.")
         fix = ("If the user wants a project to go on past its share, give them the command to run themselves, in "
                "a terminal: %s or %s (they refuse to run for an agent). To read the shares and use: %s."

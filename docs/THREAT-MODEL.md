@@ -28,7 +28,10 @@ the access the task needs.
 | `sync_guard` | writes into the sync gate's files, and merges that would approve a held plugin update | closed for those, open for everything else |
 | `grants_guard` | an agent changing who may start or steer its sessions or which folders are trusted, and starting, stopping or messaging another session the grants don't allow | closed for the protected files and session commands |
 
-Every other core hook only adds context and never blocks. The interjector plugin's hooks can also
+Two other core hooks can stop something, for workflow rather than safety: `usage_allocation` refuses a
+prompt in a project that has used its weekly share (`gnomonkit usage`), and `approval_watch` holds
+the end of a turn once to ask for a work item (the second stop always goes through). Neither blocks a
+tool call. Every other core hook only adds context and never blocks. The interjector plugin's hooks can also
 refuse a call, but for workflow, not safety: one keeps a dispatched session out of `EnterWorktree`,
 another delivers a message the user sent mid-turn. Both fail open.
 
@@ -66,3 +69,20 @@ must-allow cases.
   Harder scenarios are on the roadmap.
 - Plugin updates themselves are a supply-chain risk, since hooks run on every tool call. The sync
   gate ([SYNC.md](SYNC.md)) holds an update until a key you approved has signed it.
+
+## What leaves your machine
+
+Gnomonkit keeps its indexes, logs and profiles in local files, and they hold text from your own
+sessions; the history index needs no network. These features reach out, each only when you use it:
+
+- **Plugin update checks** read the plugins' versions from GitHub (with your `gh` login for private
+  repositories, otherwise the public raw-file host).
+- **Work items** (`gnomonkit work`) read and write issues on your forge through `gh` or your own token.
+- **The supply-chain reviewer** downloads the packages it reviews from their registries, and its
+  new-committer check may list commits through the GitHub API.
+- **The interjector's orchestrator** sends the last few prompts and replies, redacted, to a model:
+  in `claude` mode through `claude -p` under your own login, in `api` mode to the Anthropic API.
+- **Session dispatch to another host** runs commands there over SSH.
+
+Secret scrubbing is best effort, so treat these files and messages as sensitive data. See the
+[disclaimer](../DISCLAIMER.md).

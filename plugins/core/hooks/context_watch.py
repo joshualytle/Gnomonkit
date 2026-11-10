@@ -32,6 +32,12 @@ separate allowance, the `manual_compactions` option (CLAUDE_PLUGIN_OPTION_MANUAL
 GNOMONKIT_MANUAL_COMPACTIONS), else the profile's `context.manual_compactions`, default 1, and speak
 once a manual compaction goes past it. It speaks once per count, so a further compaction speaks again.
 
+Prompt cache: the cache lives 5 minutes after its last use, or an hour when the newest turn that wrote
+to it wrote the 1-hour kind. When the context is over budget, the budget message was already given for
+this level, and the last turn is older than that, the next turn re-reads everything at full price
+anyway, so the watch suggests the hand-off then too (once per last turn): the cheapest moment to start
+fresh.
+
 For the token count only the tail of the transcript is read (it seeks near the end). The compaction
 count reads only the bytes added since the previous prompt (the offset lives in the state file), so a
 long session is read once in total, not once per prompt. Suggest only: never blocks, no network,
@@ -39,12 +45,16 @@ exit 0 always, and any failure is silent.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
 import sys
+import time
 
 DEFAULT_BUDGET = 250_000
+CACHE_TTL_SHORT = 300     # the prompt cache lives 5 minutes after its last use ...
+CACHE_TTL_LONG = 3600     # ... or an hour when the turn wrote the 1-hour kind
 DEFAULT_MAX_COMPACTIONS = 2
 DEFAULT_MANUAL_COMPACTIONS = 1
 STEP = 100_000
@@ -112,8 +122,33 @@ def _usage_context(entry: dict) -> int | None:
     return total if total > 0 else None
 
 
-def last_context(path: str) -> int | None:
-    """Context size of the last main-session assistant turn, from the tail of the transcript."""
+def _entry_time(entry: dict) -> float | None:
+    """The entry's timestamp as epoch seconds, or None."""
+    raw = entry.get("timestamp")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _one_hour_cache(entry: dict) -> bool | None:
+    """True when this turn wrote the 1-hour cache, False for only the 5-minute one, None when it wrote none."""
+    msg = entry.get("message")
+    usage = msg.get("usage") if isinstance(msg, dict) else None
+    if not isinstance(usage, dict) or not usage.get("cache_creation_input_tokens"):
+        return None
+    cc = usage.get("cache_creation")
+    h1 = cc.get("ephemeral_1h_input_tokens") if isinstance(cc, dict) else 0
+    return isinstance(h1, (int, float)) and h1 > 0
+
+
+def last_turn(path: str) -> tuple[int, float | None, int] | None:
+    """(context size, timestamp, cache lifetime in seconds) of the last main-session assistant turn.
+
+    Read from the tail of the transcript. The lifetime is 1 hour when the newest turn that wrote to the
+    cache wrote the 1-hour kind, else 5 minutes."""
     size = os.path.getsize(path)
     with open(path, "rb") as fh:
         for tail in TAIL_SIZES:
@@ -123,6 +158,7 @@ def last_context(path: str) -> int | None:
             lines = chunk.split(b"\n")
             if start > 0:
                 lines = lines[1:]  # the first line is probably cut in half
+            found = None
             for line in reversed(lines):
                 line = line.strip()
                 if not line or b'"usage"' not in line:
@@ -131,13 +167,27 @@ def last_context(path: str) -> int | None:
                     entry = json.loads(line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
-                if isinstance(entry, dict):
-                    ctx = _usage_context(entry)
-                    if ctx is not None:
-                        return ctx
+                if not isinstance(entry, dict):
+                    continue
+                ctx = _usage_context(entry)
+                if ctx is None:
+                    continue
+                if found is None:
+                    found = (ctx, _entry_time(entry))
+                kind = _one_hour_cache(entry)
+                if kind is not None:
+                    return found[0], found[1], CACHE_TTL_LONG if kind else CACHE_TTL_SHORT
+            if found is not None:
+                return found[0], found[1], CACHE_TTL_SHORT
             if start == 0:
                 break
     return None
+
+
+def last_context(path: str) -> int | None:
+    """Context size of the last main-session assistant turn, from the tail of the transcript."""
+    turn = last_turn(path)
+    return turn[0] if turn else None
 
 
 def _compaction_kind(line: bytes) -> tuple[int, int, int]:
@@ -279,6 +329,22 @@ def message(ctx: int, limit: int, session: str = "", cwd: str = "", script: str 
             + " This is a nudge, not a block.")
 
 
+def cache_message(ctx: int, limit: int, idle: int, session: str = "", cwd: str = "", script: str | None = None) -> str:
+    return (f"Context is at {ctx // 1000}k tokens (budget {limit // 1000}k) and the prompt cache has expired: "
+            f"{idle // 60} minutes passed since your last turn. This turn re-reads all of it at full price "
+            "anyway, so it is the cheapest moment to hand off. Finish the current step, then start no new "
+            "work: write the handoff (core:session-close: a written brief with state, decisions and next "
+            "step, on disk), " + hand_off(session, cwd, script) + " This is a nudge, not a block.")
+
+
+def cache_notice(ctx: int, limit: int, idle: int, script: str | None = None) -> str:
+    return (f"Context is at {ctx // 1000}k tokens (budget {limit // 1000}k) and the prompt cache expired "
+            f"({idle // 60} minutes since the last turn), so this turn re-reads it all at full price: the "
+            "cheapest moment to hand off. "
+            + ("Claude will write the handoff and hand the work to a fresh session itself." if script else
+               "Claude will write the handoff; start a fresh session from it."))
+
+
 def notice(ctx: int, limit: int, script: str | None = None) -> str:
     head = f"Context is at {ctx // 1000}k tokens (budget {limit // 1000}k), and every turn re-reads all of it. "
     if script:
@@ -323,7 +389,8 @@ def main() -> int:
         script = dispatch_script()
 
         if limit > 0:
-            ctx = last_context(path)
+            turn = last_turn(path)
+            ctx = turn[0] if turn else None
             if ctx is not None:
                 if ctx < limit:
                     if _int(state, "level", -1) >= 0:
@@ -334,6 +401,12 @@ def main() -> int:
                         state["level"] = level
                         to_agent.append(message(ctx, limit, session, cwd, script))
                         to_user.append(notice(ctx, limit, script))
+                    elif turn[1] is not None and turn[1] != state.get("cache_turn"):
+                        idle = int(time.time() - turn[1])
+                        if idle > turn[2]:   # over budget, and the cache expired since the last turn: say so once
+                            state["cache_turn"] = turn[1]
+                            to_agent.append(cache_message(ctx, limit, idle, session, cwd, script))
+                            to_user.append(cache_notice(ctx, limit, idle, script))
 
         if cap > 0:
             old = _int(state, "offset", 0)

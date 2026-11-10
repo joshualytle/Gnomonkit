@@ -60,6 +60,9 @@ HOME_PATH = re.compile(
     re.I)
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|anthropic\.com)$|^noreply@", re.I)
+# A reference to the private development tracker is a dead link in a shipped file. Files only (commit
+# and PR text may name the work item), and docs/specs/ is development-only: the export drops it.
+TRACKER_REF = re.compile(r"Gnomonkit-dev#\d+")
 
 
 def fail_config(msg):
@@ -145,8 +148,9 @@ def path_findings(path, size, data):
     return out
 
 
-def text_findings(name, text, rules, allow):
+def text_findings(name, text, rules, allow, is_file=False):
     out = []
+    tracker = is_file and not name.replace("\\", "/").startswith("docs/specs/")
     for n, line in enumerate(text.splitlines(), 1):
         for rx in allow:
             line = rx.sub(" ", line)
@@ -154,6 +158,8 @@ def text_findings(name, text, rules, allow):
             out.append((name, n, "private-ip"))
         if HOME_PATH.search(line):
             out.append((name, n, "home-path"))
+        if tracker and TRACKER_REF.search(line):
+            out.append((name, n, "tracker-reference"))
         for m in EMAIL.finditer(line):
             if not EMAIL_OK.search(m.group(0)):
                 out.append((name, n, "email"))
@@ -203,7 +209,7 @@ def main():
             # A path is a finding too (e.g. a product name used as a directory name).
             findings += [(f, 0, c) for (_, _, c) in text_findings(f, f, rules, allow)]
             if not any(c in ("binary-file", "file-too-large") for _, _, c in pf):
-                findings += text_findings(f, data.decode("utf-8", "replace"), rules, allow)
+                findings += text_findings(f, data.decode("utf-8", "replace"), rules, allow, is_file=True)
 
     seen = set()
     for name, line, cat in findings:

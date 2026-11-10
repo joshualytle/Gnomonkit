@@ -3,6 +3,166 @@
 Each entry names the plugins it changes. Versions follow semantic versioning per plugin; the
 version guard in the test suite requires a bump whenever a plugin's hooks or skills change.
 
+## core 1.24.3, interjector 1.24.2
+
+A comment in the usage module no longer points at a file the release does not include. `dispatch.py
+health` checks that a primary is a background session, pinned and reachable by Remote Control only
+when the user chose background primaries (`primary_client = terminal`); with tabs it reports none of
+those. Its messages say "remote clients", not "the phone".
+
+## interjector 1.24.1
+
+The board-server additions of interjector 1.22.0 to 1.24.0 are withdrawn: the archived-session and
+scratch-folder views, the conversation route and the idea action are gone, and `board --serve` is back to
+what 1.21.0 shipped. The version moves forward, not back, so installed copies update.
+
+## core 1.24.2
+
+The context watch suggests the hand-off when the prompt cache has expired. The idea of
+timing a hand-off to the cache comes from [Mana Pool](https://github.com/aegisnir/manapool) (MIT); see
+docs/CREDITS.md.
+
+- Over its context budget, a session whose last turn is older than the prompt cache (5 minutes, or an hour
+  when that turn wrote the 1-hour cache) is told once that the next turn re-reads everything at full price
+  anyway, so this is the cheapest moment to hand off. The text gives the same self-handoff line as the
+  budget message and never asks you to compact or open a session. A transcript without timestamps behaves
+  as before.
+
+## core 1.24.1
+
+The usage price table is checked against the public pricing page again.
+
+- `effectiveness` priced a Fable 5.2 turn at 0 USD because the model was missing. The table now lists
+  Fable 5.2, Mythos 5.2, Opus 4.5 and Sonnet 4.5, and Sonnet 5.5's cache read is $0.10 per million tokens,
+  not $0.20. Every row was checked against the page on 2026-11-09; retired models stay unpriced. The stale
+  table was found while comparing with [Mana Pool](https://github.com/aegisnir/manapool) (MIT).
+
+## core 1.24.0
+
+A usage budget can be a percent of the plan's real 7-day limit. The idea of reading
+the plan's meter from a Claude Code mod comes from [Mana Pool](https://github.com/aegisnir/manapool)
+(MIT); see docs/CREDITS.md.
+
+- `gnomonkit usage budget 60 plan` sets the budget to 60% of the plan's 7-day limit. Where a mod has saved
+  the plan's meter to `~/.gnomonkit/plan-meter.json`, the hook counts in the plan's own 7-day window and
+  gives each project its part of the real percent, in proportion to its dollars in that window. Without a
+  reading it estimates the percent from the transcripts with the ratio learned from the last reading, and
+  says so; with none ever seen, nothing is limited. A part-read scan never warns or blocks on a `plan`
+  budget.
+- `gnomonkit usage show` prints the 5-hour and 7-day meter when there is a reading; `--json` adds `meter`,
+  `source` and `plan_pct`.
+- The grants guard protects `plan-meter.json` like the usage cache.
+- Core can't carry the mod that writes the reading (Claude Code refuses a hooks module from a plugin
+  named `core`); where it ships is still open.
+
+## Docs and security checks (no plugin change)
+
+- **Docs match the code again.** `gnomonkit ram --apply` off a terminal takes `--yes`; the portal's
+  `/api/work` endpoint is listed; the threat model names the two workflow hooks that can stop a prompt
+  or a turn end; six core settings, not five, are also plugin settings; contributing explains
+  regenerating `triggers.json`; and other small corrections. The README says how 0.0.x releases relate
+  to each plugin's own version.
+- **What leaves your machine** is one list now, in [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
+- **A standing vulnerability check.** Every pull request runs pip-audit over the pinned CI packages
+  (`.github/requirements-ci.txt`); `.github/workflows/security.yml` repeats it weekly and runs CodeQL
+  code scanning on the public repository. The test runner moves to pytest 9.0.3, which fixes a
+  temporary-directory advisory (CVE-2025-71176) in the version pinned before.
+- **The plugin catalog's scanner runs on every pull request.**
+  A workflow runs the [HOL AI Plugin Scanner](https://github.com/hashgraph-online/awesome-ai-plugins/blob/main/SCANNER_GUIDE.md),
+  the scan the awesome-ai-plugins catalog uses, with a read-only token and every action pinned to a
+  commit. It fails only if the score falls below the listing threshold.
+## interjector 1.21.0
+
+`board --serve` answers `/board.json` from a cached owner queue.
+
+- The server looked the queue up on every request, one core subprocess per repository plus a remote
+  lookup each, so a slow client could time out. It now returns its last copy at once and
+  refreshes it in one background thread every 60 s (`GNOMONKIT_DISPATCH_BOARD_QUEUE_TTL` sets the seconds).
+  A failed refresh keeps the last good copy. Until the first refresh lands the queue is empty and the JSON
+  says `"loading": true`; `queue_error` carries a failed refresh's reason. Each folder's git remote is read
+  once per server process. `board --json` is unchanged. See docs/WHAT-NEEDS-YOU.md.
+
+## core 1.23.1
+
+- **`gnomonkit mcp login-task`** registers the launcher (`install-launcher`) rather than the core plugin's
+  versioned folder when the launcher is installed, so the shared copy still starts at login after the next
+  plugin update.
+- **`gnomonkit mcp config NAME`** prints the `claude mcp add` line and the `.mcp.json` entry that run the
+  relay the same way (`--json` for the entry alone), and says so when the launcher is missing.
+
+## core 1.23.0
+
+One shared copy of a stateless MCP server per machine, instead of one per session.
+
+- **`gnomonkit mcp serve NAME`** runs the server listed in `~/.gnomonkit/mcp.toml` once, initialises it
+  once, and answers every session over MCP's streamable HTTP transport on 127.0.0.1, behind a random token
+  recorded in `~/.gnomonkit/mcp/NAME.json`; a request from a web page (an Origin that is not loopback) is
+  refused. Request ids are rewritten per client, so concurrent sessions and slow calls do not mix or queue.
+- **`gnomonkit mcp relay NAME`** is what a session's MCP config runs: it relays to the shared copy when it
+  is up, else starts the real server for that session as before.
+- **`gnomonkit mcp status`** shows each listed server, whether its shared copy is up, and how many copies
+  run; **`gnomonkit mcp login-task NAME`** starts the shared copy at login (Windows, terminal only).
+- docs/RAM.md says how to switch a server over.
+
+## core 1.22.2, interjector 1.20.0
+
+Removing a worktree no longer leaves its language servers running unnoticed.
+
+- **`close` and `sweep`** (interjector) name every editor window and language server still running for a
+  worktree they remove, by command line (and working folder where the platform shows it), with the pid and
+  the command that stops it; a dry run lists them on the worktrees it would remove. Nothing is stopped for
+  you: closing the editor window ends its servers cleanly. A move to the holding area refused because a
+  program holds a file in the worktree says so.
+- **`gnomonkit ram --close-vscode`** (core) asks again until no editor window is left (a graceful close
+  ends one window per request), at most 12 times; a window that asks about unsaved files stays.
+- **docs/RAM.md**: what grows with many sessions, and how to cap language servers per worktree.
+
+## core 1.22.1, interjector 1.19.1
+
+The user can have an agent run the cleanup. `gnomonkit ram --clean --apply --yes` and
+`dispatch.py health --fix --yes` run off a terminal; an agent passes `--yes` only when the user approved
+that run in the conversation. Off a terminal `health --fix` only pins: adopting a tab primary is still
+asked at a terminal. The health check's output no longer prints ahead of the report when piped.
+
+## core 1.22.0, interjector 1.19.0
+
+Keeping memory free when many sessions run, and checking that each project's primary can be reached.
+
+- **`gnomonkit ram`** (core): free memory, the biggest process groups, and each Claude session's memory
+  together with its child processes (MCP and language servers), with the session's role from dispatch.
+- **`gnomonkit ram --clean`**: what a cleanup would stop, as a dry run; `--apply` (terminal only) does it.
+  It stops background sessions dispatch started that are finished (the `stop-finished` subs, idle retired
+  primaries, idle subs whose primary is retired or gone) through dispatch, then the language and MCP servers
+  whose parent process is gone (Windows does not end a process's children with it; a reused parent pid is
+  recognised by its later start time). `--close-vscode` asks the editor to close the normal way. Working
+  sessions, live primaries and sessions dispatch did not start are listed and never stopped.
+- **`dispatch.py health`** (interjector): each project's primary checked: exactly one running, in the
+  background rather than a tab, pinned in agent view, Remote Control on, its turn not ended; plus whether
+  the CLI is signed in and (`--mcp`) which MCP servers need signing in. `--fix` (terminal only) pins
+  unpinned primaries and, asking first, adopts a tab primary into the background; the rest are printed as
+  the user's steps. `gnomonkit ram --health` runs it after the report or cleanup.
+
+## interjector 1.18.0
+
+A background primary that ended its turn no longer looks finished.
+
+- **Turn-ended is not finished.** A primary whose agent state is `done` with a live process and a live record shows in
+  `list` as `idle` / `turn ended`, keeps its background slot, and carries `turnEnded` on the board rows.
+  A retired, stopped, done or merged record is still dropped.
+- **Records follow how the session runs.** `client`/`bg` are corrected from the agent list's kind, so a
+  stale `tab` record of a background session is offered by `revive` after a restart.
+- **Nudge before the turn ends.** The Stop hook holds a background primary's turn once while subs it
+  started still run (`dispatch.turn_end_nudge`, default on; off for tab primaries and subs). Chosen over a
+  `plan tick` that messages primaries because it needs no scheduler and no network.
+- **Docs.** The session-dispatch skill says that a final summary ends a background primary's turn, how it
+  is woken, and links the auto-mode PR-write refusal to the permission step.
+
+## Docs (no plugin change)
+
+The README's first screen says what Gnomonkit is and who it is for, and its status line matches the
+0.0.x public release numbering. The interjector README opens with a short choice between the two
+routes: IDE tabs (the default) or background sessions on agent view with Remote Control.
+
 ## core 1.21.2
 
 Wording only, from the release review: the destructive interlock's docstring describes the failure it
@@ -299,7 +459,7 @@ A new project can be audited on first connection: `gnomonkit audit`.
 ## core 1.13.0, interjector 1.10.1
 
 Every step only a person may take now has a VS Code route, named before the terminal command. Someone
-who works from VS Code and a phone was told to "open a terminal" for each, which on a phone is a dead end.
+working from an editor with no terminal at hand was told to "open a terminal" for each, which is a dead end there.
 
 - **core: `gnomonkit vscode tasks`.** Prints, or with `--write` adds to `.vscode/tasks.json`, tasks that
   run `grants add`, `trust sync`, `setup security` and the bench login in the integrated terminal, with
@@ -393,7 +553,7 @@ a fresh session from the handoff", handing the user the one job session-dispatch
 
 Session-lifecycle cleanup. A finished sub was only stopped: its worktree, branch, scratch folders and
 the interjector's notes stayed behind with nothing saying whose they were, so they piled up until
-someone sorted them by hand. Now what a session makes carries its id, and dispatch can close a sub and
+a manual cleanup. Now what a session makes carries its id, and dispatch can close a sub and
 clean up after it, removing only what is provably finished and handing the rest to the project's primary.
 
 - **interjector: labels.** After a Bash command that runs `git worktree add`, the PostToolUse hook

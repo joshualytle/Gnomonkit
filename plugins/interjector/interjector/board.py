@@ -189,13 +189,15 @@ def _event_mtime(sid: str | None) -> float | None:
 
 
 def collect(since: dict | None = None, now: float | None = None, include_all: bool = False,
-            hosts: bool = True, queue: bool = True) -> dict:
+            hosts: bool = True, queue: bool = True, queue_cache=None) -> dict:
     """One poll: the board's data. `since` (key -> [state, first seen in it]) carries status changes
     from poll to poll while watching; pass the same dict each time. Sessions are grouped by project, each
     project's primary first and its subs under their parent (roles.arrange). Empty sessions and finished,
     stopped subs are left out and counted in "hidden", unless `include_all`. With `queue`, the owner queue
     (steps only a person can take) and the open work items of the sessions' repositories are added, and each
-    session lists the owner steps it is blocked on."""
+    session lists the owner steps it is blocked on. `queue_cache` (an ownerq.CachedQueue, given by the
+    board server) answers the queue from its last copy instead of looking it up, and adds `loading` and
+    `queue_error`."""
     from interjector import roles as R
     now = time.time() if now is None else now
     entries, error = fetch_all()
@@ -231,6 +233,7 @@ def collect(since: dict | None = None, now: float | None = None, include_all: bo
             "stateSince": since[key][1] if since is not None and key in since else None,
             **gits.get(cwd, {}),
             "role": R.role_of(e, rec), "parent": (rec or {}).get("parent"), "empty": blank,
+            "turnEnded": R.turn_ended(e, rec),
             "project": R.project_label(cwd, rec, projects),
         })
     if since is not None:
@@ -251,10 +254,14 @@ def collect(since: dict | None = None, now: float | None = None, include_all: bo
     q = {"owner": [], "work": []}
     if queue:
         from interjector import ownerq as Q
-        q = Q.fetch(cwds, with_work=True)
+        q = queue_cache.get(cwds) if queue_cache is not None else Q.fetch(cwds, with_work=True)
         Q.attach(rows, q["owner"], id_key="sessionId")
-    return {"generated": now, "error": error, "counts": counts, "sessions": rows, "hidden": hidden,
-            "hosts": others, "owner_queue": q["owner"], "open_work": q["work"]}
+    board = {"generated": now, "error": error, "counts": counts, "sessions": rows, "hidden": hidden,
+             "hosts": others, "owner_queue": q["owner"], "open_work": q["work"]}
+    if queue_cache is not None:
+        board["loading"] = bool(q.get("loading"))
+        board["queue_error"] = q.get("error")
+    return board
 
 
 def _ago(t: float | None, now: float) -> str:

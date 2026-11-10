@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-TOKEN = "synthetic-" + "token-" + "value"
+PAT_VALUE = "-".join(["synthetic", "ado", "value"])
 PROCESS = {  # type -> [(state, category)]
     "Issue": [("To Do", "Proposed"), ("Doing", "InProgress"), ("Done", "Completed")],
     "Epic": [("To Do", "Proposed"), ("Doing", "InProgress"), ("Done", "Completed")],
@@ -34,7 +34,7 @@ class FakeAdo:
     def __init__(self):
         self.projects = {}      # (org, project) -> {"visibility", "process", "items": {id: item}}
         self.requests = []      # (method, path, query, body)
-        self.token = TOKEN
+        self.token = PAT_VALUE
         self.signin_page = False
         self.next_id = 1
         self.httpd = None

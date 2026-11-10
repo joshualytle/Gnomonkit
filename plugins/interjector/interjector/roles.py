@@ -69,7 +69,7 @@ PENDING = "name:"                     # a record whose id `claude --bg` did not 
 GH_TIMEOUT_S = 15
 SCAN_BYTES = 2_000_000                # how far into a transcript the empty check reads before giving up
 TAIL_BYTES = 512_000                  # how much of a transcript's end is read for its last reply
-DEFAULTS = {"auto_stop": True, "revive": True, "stop_timeout_minutes": 15, "primary_client": "any", "tab_seconds": 20,
+DEFAULTS = {"auto_stop": True, "revive": True, "turn_end_nudge": True, "stop_timeout_minutes": 15, "primary_client": "any", "tab_seconds": 20,
             "primary_model": "", "primary_effort": "medium", "sub_model": "sonnet", "sub_effort": "medium",
             "cleanup": "off", "cleanup_threshold": 3, "worktrees_root": "", "archive_after_days": 0,
             "board_token": "",
@@ -459,6 +459,47 @@ def sync_opened(entries, store: dict | None = None) -> dict:
                 changed = True
         except Exception:  # noqa: BLE001 - bookkeeping never fails the command around it
             continue
+    store = load() if changed else store
+    return sync_kinds(entries, store)
+
+
+def turn_ended(entry, rec) -> bool:
+    """A background session whose turn ended but which still runs: the agent list says `done` with a live
+    process, and dispatch's record is of a primary that is not retired, stopped, done or merged. It
+    was not killed and it is not finished; it only has no prompt. It keeps its slot, and a message wakes it."""
+    if not isinstance(entry, dict) or entry.get("kind") != "background" or not rec:
+        return False
+    if str(entry.get("state") or "").lower() != "done" or not (entry.get("status") or entry.get("pid")):
+        return False
+    return (rec.get("role") == PRIMARY and not (rec.get("done") or rec.get("merged") or rec.get("stopped")
+                                              or rec.get("retired")) and not is_opened(rec))
+
+
+def sync_kinds(entries, store: dict | None = None) -> dict:
+    """Correct a record whose `client`/`bg` came from the handoff's default, not from how the session runs:
+    when the session list shows the session only as a background session (no tab row with its id, never
+    opened by the user), the record is bg true and client "background". The reverse (a tab) is sync_opened's.
+    Returns the store, re-read when anything changed. Never raises."""
+    store = load() if store is None else store
+    changed = False
+    for key, rec in list(store.items()):
+        try:
+            if rec.get("role") not in ROLES or rec.get("retired") or rec.get("opened") or key.startswith(PENDING):
+                continue
+            if rec.get("bg") and rec.get("client") not in ("tab", "vscode"):
+                continue
+            e = entry_for(entries, key, rec)
+            sid = str((e or {}).get("sessionId") or rec.get("sessionId") or "")
+            if e is None or e.get("kind") != "background" or not sid:
+                continue
+            if any(isinstance(x, dict) and str(x.get("sessionId") or "") == sid and x.get("kind") != "background"
+                   for x in entries or ()):
+                continue
+            update(key, client="background", bg=True, kind_corrected=now_iso(),
+                   kind_was=f"{rec.get('client') or '?'}/{'bg' if rec.get('bg') else 'not bg'}")
+            changed = True
+        except Exception:  # noqa: BLE001 - bookkeeping never fails the command around it
+            continue
     return load() if changed else store
 
 
@@ -513,7 +554,7 @@ def _profile_table() -> dict:
 
 
 def _valid(name: str, v):
-    if name in ("auto_stop", "revive"):
+    if name in ("auto_stop", "revive", "turn_end_nudge"):
         return v if isinstance(v, bool) else None
     if name == "stop_timeout_minutes":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
@@ -563,7 +604,7 @@ def valid_effort(v):
 
 def _from_text(name: str, raw: str):
     s = raw.strip().lower()
-    if name in ("auto_stop", "revive"):
+    if name in ("auto_stop", "revive", "turn_end_nudge"):
         return True if s in _TRUE else False if s in _FALSE else None
     if name in ("worktrees_root", "plan_projects"):
         return raw.strip()

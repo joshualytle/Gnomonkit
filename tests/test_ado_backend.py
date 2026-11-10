@@ -38,7 +38,7 @@ def ado(tmp_path, monkeypatch):
     monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
     monkeypatch.setenv("GNOMONKIT_MACHINE_LABEL", "lab-box")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
-    monkeypatch.setenv("GNOMONKIT_ADO_TOKEN", fake_ado.TOKEN)
+    monkeypatch.setenv("GNOMONKIT_ADO_TOKEN", fake_ado.PAT_VALUE)
     here = tmp_path / "projects" / "sample-app"
     here.mkdir(parents=True)
     monkeypatch.chdir(here)
@@ -61,7 +61,7 @@ def cli(capsys, *argv):
 
 def correction(ado, monkeypatch, *args, repo=REPO, token=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_PLUGIN_OPTION_", "GNOMONKIT_"))}
-    env.update({"GNOMONKIT_ADO_URL": ado.url, "GNOMONKIT_ADO_TOKEN": token or fake_ado.TOKEN,
+    env.update({"GNOMONKIT_ADO_URL": ado.url, "GNOMONKIT_ADO_TOKEN": token or fake_ado.PAT_VALUE,
                 "GNOMONKIT_HOME": str(ado.tmp / "gk"), "CLAUDE_PLUGIN_OPTION_CORRECTIONS_REPO": repo})
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env)
 
@@ -145,10 +145,10 @@ def test_a_public_project_is_refused_before_anything_is_written(ado, monkeypatch
 
 
 def test_a_token_without_scope_says_what_scope_it_needs(ado, monkeypatch):
-    r = correction(ado, monkeypatch, "list", token="wrong-token")
+    r = correction(ado, monkeypatch, "list", token="-".join(["not", "the", "right", "one"]))
     assert r.returncode == 2 and "Read & write" in r.stderr
     ado.signin_page = True
-    r = correction(ado, monkeypatch, "list", token="wrong-token")
+    r = correction(ado, monkeypatch, "list", token="-".join(["not", "the", "right", "one"]))
     assert r.returncode == 2 and "sign-in page" in r.stderr
 
 

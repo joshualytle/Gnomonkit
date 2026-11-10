@@ -75,6 +75,14 @@ runs, put the marketplace under the sync gate: `gnomonkit sync adopt gnomonkit`.
 [SYNC.md](SYNC.md). A gated update that is held says *update held for review* instead, with no
 install commands.
 
+### Removing it
+
+Run `claude plugin uninstall <plugin>@gnomonkit` for each Gnomonkit plugin you installed, or
+`claude plugin marketplace remove gnomonkit`, which uninstalls every plugin from the marketplace at
+once. A portal you installed as a service has its own `--uninstall` ([PORTAL.md](PORTAL.md)).
+Gnomonkit's own files (profiles, history index, logs) stay in `~/.gnomonkit` (or `$GNOMONKIT_HOME`)
+until you delete that folder.
+
 ### Settings
 
 Every setting is optional; the plugins work with none. To see a plugin's settings and which are
@@ -137,7 +145,8 @@ comes from; `profile set key=value` changes one; `setup status` shows where setu
 machine's kind and its memory backend. Claude
 prints the full command when it needs you to run one (`python "<core>/gnomonkit.py" ...`, `<core>`
 being the core plugin's install folder). To type plain `gnomonkit` in a terminal, run
-`install-launcher` once: it writes `gnomonkit` and `gnomonkit.cmd` to `~/.gnomonkit/bin`, which find
+`install-launcher` once: it writes `gnomonkit`, `gnomonkit.cmd` and the `gnomonkit_launch.py` both run to `~/.gnomonkit/bin`,
+which find
 the current core through Claude Code's plugin records, so they keep working after updates. It prints
 the line that adds that folder to your PATH and never edits your shell profile itself.
 

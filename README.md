@@ -7,10 +7,12 @@
 
 # Gnomonkit
 
-Working discipline and memory for AI coding agents, packaged so you can adopt it in your own setup
-and keep your private rules private.
+Skills, safety hooks and a memory toolkit for Claude Code, packaged so you can adopt them in your own
+setup and keep your private rules private. It is for people who use Claude Code regularly and want it
+to follow their rules and remember past sessions.
 
-> **Status: 1.0, stable.**
+> **Status: early.** Public releases are numbered 0.0.x; expect changes between them. Each plugin
+> keeps its own version as well (`claude plugin list` shows those), and a release bundles them.
 >
 > Maintained by one person and provided as is: no warranty, and no liability for anything that
 > installing or running it causes. The hooks run code in your agent's sessions, and sessions it
@@ -111,7 +113,8 @@ you trust it, check that its fingerprint is `SHA256:218cjOiO7BTd90+6RBCYSnFJd3Xr
 ## Portal (optional)
 
 [portal](plugins/portal/README.md) is a read-only web dashboard over core's effectiveness metrics
-(effectiveness, launch readiness, usage, open work items, and a search of your history). It
+(effectiveness, launch readiness, usage and where it goes, plugin updates, open work items, folder
+trust, and a search of your history). It
 runs on your desktop or on a server, and an install script sets up either. It can also write the page
 as one static HTML file that needs no server. See [docs/PORTAL.md](docs/PORTAL.md).
 

@@ -362,6 +362,123 @@ def _item(kind: str, cls: str, reason: str, owner: str | None, name: str | None,
     return it
 
 
+# ---- programs still running for a worktree -----------------------------------------------------
+# An editor window and the language servers it starts (an analysis server, a TypeScript or Python server) keep
+# running after the worktree they analyse is removed, and on Windows they hold files in it, so the move to
+# holding fails. A removal names them; it never stops them (closing the editor window is the clean way).
+LANG_SERVER = re.compile(r"language[-_]?server|analysis[-_]server|--lsp\b|\blsp\b|tsserver|pyright|pylance|"
+                         r"jedi|gopls|rust-analyzer|clangd|sourcekit", re.I)
+EDITORS = ("code", "code - insiders", "codium", "cursor", "windsurf", "idea64", "studio64", "devenv")
+_PS_PROCS = ("Get-CimInstance Win32_Process | Select-Object ProcessId,Name,"
+             "@{n='Cmd';e={if($_.CommandLine){$_.CommandLine.Substring(0,[Math]::Min(2000,$_.CommandLine.Length))}"
+             "else{''}}} | ConvertTo-Json -Compress")
+
+
+def processes() -> list:
+    """[{pid, name, cmd, cwd}] for this user's processes (cwd only where the platform shows it: /proc); [] when
+    they cannot be read. Replaced in tests."""
+    try:
+        if os.name == "nt":
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_PROCS],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            data = json.loads(r.stdout or "[]")
+            data = data if isinstance(data, list) else [data]
+            return [{"pid": int(d.get("ProcessId") or 0), "name": str(d.get("Name") or ""),
+                     "cmd": str(d.get("Cmd") or ""), "cwd": ""} for d in data if isinstance(d, dict)]
+        out = []
+        for d in glob.glob("/proc/[0-9]*"):
+            try:
+                cmd = Path(d, "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                cwd = os.readlink(os.path.join(d, "cwd"))
+            except OSError:
+                continue
+            out.append({"pid": int(os.path.basename(d)), "name": os.path.basename(cmd.split(" ")[0]) if cmd else "",
+                        "cmd": cmd, "cwd": cwd})
+        if out or not shutil.which("ps"):
+            return out
+        r = subprocess.run(["ps", "-axo", "pid=,comm=,args="], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+        for line in (r.stdout or "").splitlines():
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[0].isdigit():
+                out.append({"pid": int(parts[0]), "name": os.path.basename(parts[1]),
+                            "cmd": parts[2] if len(parts) > 2 else "", "cwd": ""})
+        return out
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def _base(name: str) -> str:
+    n = str(name or "").strip().lower()
+    return n[:-4] if n.endswith(".exe") else n
+
+
+def _mentions(text: str, path: str) -> bool:
+    """Does a command line name this folder (or something inside it)? Slash direction ignored, and case on
+    Windows; the next character must end the path, so `wt-1` does not match `wt-10`."""
+    if not text or not path:
+        return False
+    p = os.path.normpath(str(path)).rstrip("\\/")
+    hay, needles = text, {p, p.replace("\\", "/"), p.replace("/", "\\")}
+    if os.name == "nt":
+        hay, needles = hay.lower(), {n.lower() for n in needles}
+    for n in needles:
+        start = hay.find(n)
+        while start != -1:
+            end = start + len(n)
+            if end == len(hay) or hay[end] in "\\/\"' ;,=:":
+                return True
+            start = hay.find(n, end)
+    return False
+
+
+def _inside(folder: str, path: str) -> bool:
+    if not folder:
+        return False
+    f, p = GR.norm(folder).rstrip("/"), _norm(path).rstrip("/")
+    return f == p or f.startswith(p + "/")
+
+
+def running_for(path: str, procs: list) -> list:
+    """The editor windows and language servers that are about this worktree: their command line names it, or
+    (where the platform shows it) their working folder is inside it. [{pid, name, what}]."""
+    out = []
+    for p in procs:
+        name, cmd = _base(p.get("name")), str(p.get("cmd") or "")
+        if name in EDITORS and _mentions(cmd, path):
+            out.append({"pid": p["pid"], "name": name, "what": "editor window"})
+        elif LANG_SERVER.search(cmd) and (_inside(p.get("cwd") or "", path) or _mentions(cmd, path)):
+            out.append({"pid": p["pid"], "name": name, "what": "language server"})
+    return out
+
+
+def stop_hint(found: list) -> str:
+    """One line naming what still runs for a removed worktree, and how the user stops it."""
+    names = ", ".join(f"{f['what']} {f['name']} (pid {f['pid']})" for f in found)
+    pids = [str(f["pid"]) for f in found]
+    how = ("taskkill /PID " + " /PID ".join(pids)) if os.name == "nt" else ("kill " + " ".join(pids))
+    return f"still running for it: {names}; close the editor window opened on it, or stop it yourself: {how}"
+
+
+HELD_HINT = ("a running program holds a file in it, usually an editor window or a language server opened on it; "
+             "close that window, then sweep again")
+
+
+def note_running(items: list, procs=None) -> list:
+    """For a dry run: adds `running` (running_for) to each worktree a run would remove (SAFE), reading the
+    process list once and only when there is one. Returns the items."""
+    wts = [i for i in items if i.get("kind") == "worktree" and i.get("path") and i.get("class") == SAFE]
+    if not wts:
+        return items
+    procs = processes() if procs is None else procs
+    for it in wts:
+        found = running_for(it["path"], procs)
+        if found:
+            it["running"] = found
+    return items
+
+
 # ---- the plan for one session ------------------------------------------------------------------
 def _keep_reason(rec: dict, entry, live: bool, state: str) -> str | None:
     role = rec.get("role")
@@ -625,12 +742,34 @@ def _act(ctx: Ctx, it: dict, holder: Holder) -> str:
     return "skipped"
 
 
+def _do(ctx: Ctx, it: dict, holder: Holder, procs: list) -> None:
+    """_act on one SAFE item, audited. Before a worktree moves, the process list (read once, and again after a
+    stop; `procs` is that cache) says whether an editor window or language server still runs for it: the result
+    names them, and a move that failed because one holds a file says so."""
+    found = []
+    if it["kind"] == "worktree" and it.get("path"):
+        if not procs:
+            procs.append(processes())
+        found = running_for(it["path"], procs[0])
+        if found:
+            it["running"] = found
+    try:
+        it["result"] = _act(ctx, it, holder)
+    except OSError as e:
+        it["result"] = f"error: {e.__class__.__name__}: {e}"[:200]
+        if it["kind"] == "worktree" and not found and isinstance(e, PermissionError):
+            it["result"] += "; " + HELD_HINT
+    if found:
+        it["result"] += "; " + stop_hint(found)
+    _audit(it, it["result"], by=ctx.by, batch=holder.id)
+
+
 def execute(ctx: Ctx, plans: list, orphans: list, only=None, holder: Holder | None = None) -> list:
     """Act on the SAFE items and deliver the handoffs; REVIEW items are left. `only`: item ids to act on.
     Returns every item with a `result`."""
     holder = holder or Holder()
     want = {str(x) for x in only} if only else None
-    done = []
+    done, procs = [], []
     for plan in plans:
         blocked = None
         for it in plan["items"]:
@@ -651,16 +790,13 @@ def execute(ctx: Ctx, plans: list, orphans: list, only=None, holder: Holder | No
                     blocked = "kept: the session could not be stopped"
                 else:
                     R.update(plan["key"], stopped=R.now_iso(), stopped_by="close")
+                    procs.clear()           # what that session started may have ended: read the list again
             elif plan["live"] and not any(x["kind"] == "stop" and x.get("result") == "stopped" for x in plan["items"]):
                 it["result"] = "kept: the session still runs"
             elif it["class"] == HANDOFF:
                 it["result"] = hand_off(ctx, it)
             else:
-                try:
-                    it["result"] = _act(ctx, it, holder)
-                except OSError as e:
-                    it["result"] = f"error: {e.__class__.__name__}: {e}"[:200]
-                _audit(it, it["result"], by=ctx.by, batch=holder.id)
+                _do(ctx, it, holder, procs)
             done.append(it)
         if any(x.get("result") in ("stopped",) or (x["class"] == SAFE and str(x.get("result", "")).startswith(
                 ("moved", "deleted", "pruned"))) for x in plan["items"]):
@@ -674,11 +810,7 @@ def execute(ctx: Ctx, plans: list, orphans: list, only=None, holder: Holder | No
         elif it["class"] != SAFE:
             it["result"] = "kept for you"
         else:
-            try:
-                it["result"] = _act(ctx, it, holder)
-            except OSError as e:
-                it["result"] = f"error: {e.__class__.__name__}: {e}"[:200]
-            _audit(it, it["result"], by=ctx.by, batch=holder.id)
+            _do(ctx, it, holder, procs)
         done.append(it)
     return done
 
@@ -823,7 +955,8 @@ def describe(it: dict) -> str:
     target = it.get("path") or (f"{it.get('remote')}/{it['branch']}" if it["kind"] == "remote-branch"
                                 else it.get("branch") or it.get("pr") or it.get("session") or "")
     who = f" [{it['owner_name']}]" if it.get("owner_name") else ""
-    return f"{what} {target}{who} -- {it['reason']}"
+    running = f" ({stop_hint(it['running'])})" if it.get("running") and not it.get("result") else ""
+    return f"{what} {target}{who} -- {it['reason']}{running}"
 
 
 def report(items: list, script: str, applied: bool) -> str:

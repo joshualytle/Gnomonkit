@@ -9,6 +9,15 @@ Agents follow what is pushed to them and skip what they would have to go and loo
 Interjector pushes: it records what a session does, and you or a watcher can step in at the
 session's next step. It also stops Claude from asking you something your own history already answers.
 
+## Pick your route
+
+- **IDE tabs (the default).** Each session is a tab in your editor; you type in the tab. Nothing to set up.
+- **Background sessions on agent view with Remote Control (opt-in).** For people running many sessions at
+  once: sessions run in the background, are listed in agent view and can be reached from your phone.
+
+How each works is in [Two routes: VS Code tabs or agent view](#two-routes-vs-code-tabs-or-agent-view),
+and the commands are under [Dispatch sessions from the one you are in](#dispatch-sessions-from-the-one-you-are-in).
+
 ## What it does
 
 | | Delivered | When |

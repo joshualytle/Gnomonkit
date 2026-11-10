@@ -19,6 +19,15 @@ sandbox or a security boundary. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) say
 hook defends against and its known limits. Gnomonkit is provided as is, without warranty; see
 [DISCLAIMER.md](DISCLAIMER.md).
 
+## Standing checks
+
+Every pull request runs `.github/workflows/gates.yml`: the leak gates, gitleaks over the full
+history, the tests, and pip-audit over the only third-party packages the checks install
+(`.github/requirements-ci.txt`; the plugins use the Python standard library only).
+`.github/workflows/security.yml` repeats the dependency audit weekly and, on the public repository,
+runs CodeQL code scanning on pull requests, on each release and weekly. Its results are under
+**Security → Code scanning**.
+
 ## In scope
 
 - A hook that can be made to run code, leak data, or stay silent when it should block. For example,

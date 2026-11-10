@@ -68,7 +68,9 @@ context passes it:
    its name may carry on into compaction until they have reported.
 
 The `context_watch` hook says so when the budget is crossed, and again
-every further 100k, with the exact handoff line. Writing the handoff
+every further 100k, with the exact handoff line. It also says so when you are over budget and the
+prompt cache has expired since the last turn: the next turn pays full price for the whole context
+anyway, so that is the cheapest moment to hand off. Writing the handoff
 first is what makes any compaction safe: the state you need is on disk,
 not only in the conversation.
 

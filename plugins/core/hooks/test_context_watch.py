@@ -382,5 +382,49 @@ with tempfile.TemporaryDirectory() as root:
     check("a marker-free 6 MB transcript scans fast", b == 0 and s == 0 and took < 0.5)
     check("a rescan from the saved offset reads nothing new", cw.scan_compactions(big, off) == (off, 0, 0, 0))
 
+    # Prompt cache: over budget and the cache expired since the last turn -> suggest the hand-off, once per turn.
+    def stamped(read, ago, h1=0, create=0):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - ago))
+        e = json.loads(turn(0, read, create))
+        e["timestamp"] = ts
+        e["message"]["usage"]["cache_creation"] = {"ephemeral_1h_input_tokens": h1}
+        return json.dumps(e)
+
+    ch = os.path.join(root, "cachehome")
+    ct2 = os.path.join(root, "cache.jsonl")
+    write_transcript(ct2, [user, stamped(270_000, 60)])
+    code, out = run(ch, ct2, session="cache-a")                      # crossing: the budget message
+    check("crossing speaks the budget message, not the cache one", "prompt cache" not in out and "--retire" in out)
+    write_transcript(ct2, [user, stamped(270_000, 60), stamped(271_000, 600)])
+    code, out = run(ch, ct2, session="cache-a")                      # same level, last turn 10 minutes old
+    check("over budget with an expired 5-minute cache: suggests the hand-off",
+          code == 0 and "prompt cache has expired" in out and "cheapest moment" in out and "--retire" in out)
+    check("the cache message never asks the owner to compact or open a session", not asks_owner(out))
+    code, out = run(ch, ct2, session="cache-a")
+    check("and only once per last turn", code == 0 and out == "")
+    write_transcript(ct2, [user, stamped(271_000, 600), stamped(272_000, 900)])
+    code, out = run(ch, ct2, session="cache-a")
+    check("a later expired turn speaks again", "prompt cache has expired" in out)
+    write_transcript(ct2, [user, stamped(270_000, 240)])
+    code, out = run(ch, ct2, session="cache-b")
+    check("a warm cache (4 minutes) is quiet after the crossing", "prompt cache" not in run(ch, ct2, session="cache-b")[1])
+    write_transcript(ct2, [user, stamped(270_000, 1800, h1=5000, create=5000)])
+    run(ch, ct2, session="cache-c")
+    write_transcript(ct2, [user, stamped(271_000, 1800, h1=5000, create=5000)])
+    code, out = run(ch, ct2, session="cache-c")
+    check("a 1-hour cache is still warm after 30 minutes", code == 0 and out == "")
+    write_transcript(ct2, [user, stamped(270_000, 4000, h1=5000, create=5000)])
+    code, out = run(ch, ct2, session="cache-d")
+    write_transcript(ct2, [user, stamped(271_000, 4000, h1=5000, create=5000)])
+    code, out = run(ch, ct2, session="cache-d")
+    check("a 1-hour cache has expired after more than an hour", "prompt cache has expired" in out)
+    write_transcript(ct2, [user, stamped(100_000, 4000)])
+    code, out = run(ch, ct2, session="cache-e")
+    check("under budget: quiet whatever the cache", code == 0 and out == "")
+    write_transcript(ct2, [user, turn(0, 270_000, 0), turn(0, 271_000, 0)])
+    run(ch, ct2, session="cache-f")
+    code, out = run(ch, ct2, session="cache-f")
+    check("a transcript with no timestamps is unchanged", code == 0 and out == "")
+
 print("FAILED: %d" % len(FAILS) if FAILS else "all passed")
 sys.exit(1 if FAILS else 0)

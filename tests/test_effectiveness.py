@@ -1222,3 +1222,13 @@ def test_dispatched_missing_or_bad_roles_file(home, gk, tmp_path):
     (gk / "dispatch").mkdir()
     (gk / "dispatch" / "roles.json").write_text("not json")
     assert run(home, gk, tmp_path)["dispatched"]["sessions"] == 0
+
+def test_price_table_matches_public_page_and_flags_unlisted():
+    # Rows checked against the public pricing page on 2026-11-09: a current model must not price at zero.
+    pr = E.MODEL_PRICES
+    assert pr["claude-fable-5-2"] == (8.00, 40.00, 10.00, 16.00, 0.20)
+    assert pr["claude-sonnet-5-5"][4] == 0.10 and pr["claude-opus-5-5"][4] == 0.20
+    assert pr["claude-opus-4-5"] == pr["claude-opus-4-6"] and pr["claude-sonnet-4-5"] == pr["claude-sonnet-4-6"]
+    assert E.turn_cost("claude-fable-5-2", 1_000_000, 0, 0, 0) == pytest.approx(8.0)
+    assert E.turn_cost("claude-fable-5-2-20261101", 0, 0, 0, 1_000_000) == pytest.approx(40.0)
+    assert E.turn_cost("claude-unlisted-9", 100, 0, 0, 100) is None      # unlisted: no cost, counted as unpriced

@@ -195,7 +195,11 @@ class BoardServer(ThreadingHTTPServer):
         super().__init__((HOST, port), Handler)
         self.token = token
         self.run = run
-        self.collect = collect or B.collect
+        if collect is None:
+            from interjector import ownerq as Q
+            cache = Q.CachedQueue()
+            collect = lambda: B.collect(queue_cache=cache)    # noqa: E731
+        self.collect = collect
 
 
 def make_server(port: int, run, token: str | None = None, collect=None) -> BoardServer:

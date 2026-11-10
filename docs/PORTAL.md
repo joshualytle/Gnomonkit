@@ -124,7 +124,7 @@ the proxy. `--allowed-host <public name>` is required (repeat it for several nam
 `Host` value is refused, so a DNS-rebinding page cannot reach the API through the proxy port. A proxy
 that only forwards traffic, with no authentication, makes the data public.
 
-**Read-only.** GET serves the page, `/api/status`, `/api/metrics`, `/api/sync`, in loopback mode
+**Read-only.** GET serves the page, `/api/status`, `/api/metrics`, `/api/sync`, `/api/work`, in loopback mode
 `/api/trust` and, when on, `/api/memory`. `POST /api/refresh` starts the collector and nothing else. It needs the
 token in a header, or a same-origin request (`Origin` matching `Host`, or
 `Sec-Fetch-Site: same-origin`), so the cookie alone cannot be borrowed by another site. Other

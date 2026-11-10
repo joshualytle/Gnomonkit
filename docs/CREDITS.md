@@ -18,6 +18,13 @@ supports Gnomonkit (see [DISCLAIMER.md](../DISCLAIMER.md)).
   plan features of `gnomonkit work plan`: milestones with pass criteria and a separate checker, a
   scheduler that enforces blockers and limits, autonomy modes, and a rescue ladder after a restart.
   Gnomonkit keeps GitHub as the only store and shares no code with it.
+- **[Mana Pool](https://github.com/aegisnir/manapool)** (MIT). Reading the plan's own 5-hour and
+  7-day limits from a Claude Code mod, rather than estimating them, gave core's `plan` usage budget: a
+  percent of the plan's 7-day limit, read from the meter where a mod saved it and estimated from the
+  transcripts where not. Timing a hand-off to the prompt cache gave the context watch its cache-expiry
+  suggestion: when the context is over budget and the cache has expired, the next turn re-reads it all at
+  full price anyway, so that is the cheapest moment to hand off. Comparing its price table with ours also
+  showed ours was stale. Gnomonkit shares no code with it.
 
 ## Tools Gnomonkit works with
 
