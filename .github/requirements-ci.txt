@@ -3,4 +3,4 @@
 # themselves use the standard library only. Read by gates.yml (tests) and audited by pip-audit in
 # gates.yml and security.yml, so a known vulnerability in a pinned version fails a check.
 pytest==9.2.0
-pyyaml==6.0.3
+pyyaml==6.0.5
