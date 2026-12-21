@@ -64,7 +64,7 @@ def norm(p: str) -> str:
 def git(d: str, *args: str, timeout: int = 30) -> str | None:
     try:
         r = subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None

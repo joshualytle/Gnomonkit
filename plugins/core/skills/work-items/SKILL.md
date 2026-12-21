@@ -57,7 +57,7 @@ two levels above this skill's folder; `python3` where `python` is missing). Ever
 
 | Command | What it does |
 |---|---|
-| `work list [--mine \| --all]` | Open items, active first, stale claims flagged; `--mine` is what this session claimed |
+| `work list [--mine \| --all]` | Open items, active first, stale and orphaned claims flagged; `--mine` is what this session claimed or wrote to (`held` in `--json`: the claim is its own) |
 | `work show REF` | The item: Goal, Done when, State, Next step, Links, its claim, its latest comments |
 | `work new "TITLE" --goal "..." --done-when "..." [--next "..."] [--link URL]` | Opens an item (creates the labels on first use) |
 | `work claim REF [--as NAME] [--take ["WHY"]]` | Marks it active for this session and says so in a comment |
@@ -65,7 +65,13 @@ two levels above this skill's folder; `python3` where `python` is missing). Ever
 | `work state REF open\|blocked\|review ["WHY"]` | Moves it; `claim` is what makes it active |
 | `work next REF "TEXT"` | Rewrites the Next step |
 | `work link REF URL-OR-PATH` | Adds a PR, branch, worktree or session to Links |
-| `work close REF [--note "..."]` | Done: closes the issue |
+| `work close REF [--note "..."]` | Done: closes the issue, and saves what it cost to the local cost ledger |
+| `work cost REF [--save]`, `work cost --list` | What an item cost in weighted work, from the transcripts of the sessions that held it (docs/WORK-COST.md); kept on this machine, never written to GitHub |
+| `work estimate REF...`, `--milestone M`, `--check` | What open work will need, in USD and percent of the weekly plan, learned from the cost ledger, with its measured error; "too few finished items" means no number yet |
+| `work size REF S`/`M`/`L` (or `new --size`) | Set the item's rough size when you open it: the class its estimate is learned from |
+| `work roadmap [--repo R \| --all]` | Each product's milestones as a timeline: due or projected week, items, holders, blockers, estimates, recent weeks |
+| `work week` (`show`), `work week suggest` | The owner's picks for this week against the plan left (fits, tight, over); a read-only suggestion to offer them |
+| `work week pick`/`unpick`/`clear` | Owner only, from their terminal or the board page; refused for you. A pick is the owner's priority for the week, not an order to start anything |
 
 **Which repository.** The current project's own repository when it is private; otherwise the
 user's work repository (`gnomonkit profile set work.repo=owner/name`, usually their private
@@ -106,7 +112,11 @@ pass or fail. Autonomy is `step`, `check-ins` (default) or `autopilot`; only the
    did not is a finding to report, not a task.
 3. **Claim before you work; one session per item.** A live claim belongs to another session: leave it,
    or ask the user. A claim marked STALE (no comment for `work.stale_hours`, default 24) may be taken
-   with `--take`; taking a live one needs a reason the user would agree with.
+   with `--take`; taking a live one needs a reason the user would agree with. A claim marked ORPHANED
+   was made on this machine by a session that no longer runs (a sub that ended without closing out):
+   take it with `--take`, no reason needed, rather than leaving the item looking taken for a day. A
+   sub's dispatch `done` moves the item it holds to review for its parent; a sub that ended without
+   `done` is handed to the project's primary with the item named.
 4. **Progress is comments.** One `work note` per meaningful step (a decision, a PR opened, a dead
    end ruled out). Never edit old comments, and never put secrets, credentials or private data in an
    item: the commands scrub obvious secrets, but the repository's collaborators read everything.

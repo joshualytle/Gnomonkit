@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.9"
+   },
+   "date": "2026-12-11",
+   "note": "The checker agent can no longer work round a refused file write with a shell command, and is told where a test harness may live."
+  }
+ ]
+}

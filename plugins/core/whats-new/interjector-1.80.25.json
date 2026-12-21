@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.25"
+   },
+   "date": "2026-12-13",
+   "note": "No user-visible change; some help text and comments now use neutral wording."
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.7",
+    "interjector": "1.80.11",
+    "supply-chain": "1.0.9"
+   },
+   "date": "2026-12-08",
+   "note": "While a game is running, none of Gnomonkit's local-model features load a model on your graphics card."
+  }
+ ]
+}

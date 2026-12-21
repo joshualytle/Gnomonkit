@@ -5,6 +5,7 @@ its settings and pass criteria as plain lines; each work item in it may carry tw
 
     Blocked by: #3, #4          items that must be closed before this one starts
     Touches: src/api/, docs/x.md   what it changes, so two items that overlap are not started together
+    Size: S | M | L             its rough size, the reference class its usage estimate is learned from
 
 Milestone description lines (any order; other text is kept):
 
@@ -81,6 +82,23 @@ def set_item_plan(body: str, blockers=(), touches=()) -> str:
     if touches:
         lines.append("Touches: " + ", ".join(touches))
     return out + ("\n\n" + "\n".join(lines) if lines else "") + "\n"
+
+
+SIZES = ("S", "M", "L")
+_SIZE = re.compile(r"(?im)^[ \t]*size[ \t]*:[ \t]*(?P<v>[A-Za-z]{1,10})[ \t]*$")
+
+
+def item_size(body) -> str | None:
+    """S, M or L from a `Size: S|M|L` line in an item's body (the last one wins), else None."""
+    found = [m.group("v").upper() for m in _SIZE.finditer(str(body or ""))]
+    found = [s for s in found if s in SIZES]
+    return found[-1] if found else None
+
+
+def set_item_size(body: str, size: str | None) -> str:
+    """The body with its Size line replaced (or added at the end); None removes it. Other lines are kept."""
+    out = re.sub(r"\n{3,}", "\n\n", _SIZE.sub("", str(body or ""))).rstrip("\n")
+    return out + ("\n\nSize: %s" % size.upper() if size else "") + "\n"
 
 
 def _norm(path: str) -> str:

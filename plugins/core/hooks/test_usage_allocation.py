@@ -207,7 +207,24 @@ try:
     check("the block gives the use, the share and the budget",
           "550 tokens of 500 tokens" in err and "50% of the 1,000 tokens budget" in err)
     check("and how to lift it", 'gnomonkit.py" usage lift' in err and h.alpha in err)
+    check("the board comes first, then the orchestrator's order, and no terminal route",
+          "Usage limits form" in err and err.index("Usage limits form") < err.index("orchestrator")
+          and "terminal" not in err and "run this yourself" not in err)
     check("another project is not stopped", h.hook(h.beta) == (0, "", ""))
+    with open(os.path.join(h.gk, "usage-orders.json"), "w", encoding="utf-8") as fh:
+        json.dump({"on": True, "project": h.alpha}, fh)
+    check("the orchestrator's own project is not stopped by its share", h.hook(h.alpha) == (0, "", ""))
+    with open(os.path.join(h.gk, "usage-orders.json"), "w", encoding="utf-8") as fh:
+        json.dump({"on": True, "project": h.beta}, fh)
+    check("a project that is not the orchestrator's is still stopped", h.hook(h.alpha)[0] == 2)
+    os.remove(os.path.join(h.gk, "usage-orders.json"))
+    check("with no orchestrator named the block stands", h.hook(h.alpha)[0] == 2)
+    work = os.path.dirname(h.alpha).replace("\\", "/")
+    with open(os.path.join(h.gk, "grants.toml"), "w", encoding="utf-8") as fh:
+        fh.write('version = 1\n[[grant]]\nfrom = %s\nto = [%s]\nactions = ["spawn", "message"]\nagents = ["claude"]\n'
+                 % (json.dumps(h.alpha.replace("\\", "/")), json.dumps(work + "/**")))
+    check("an orchestrator named by the grants is not stopped by its share either", h.hook(h.alpha) == (0, "", ""))
+    os.remove(os.path.join(h.gk, "grants.toml"))
     h.shares(1000, alpha=50, lifts=[(h.alpha, U.week_id(NOW))])
     check("a lift for this week lets it through", h.hook(h.alpha) == (0, "", ""))
     h.shares(1000, alpha=50, lifts=[(h.alpha, U.week_id(WEEK_AGO))])

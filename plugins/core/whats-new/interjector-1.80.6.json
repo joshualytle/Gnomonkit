@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.6"
+   },
+   "date": "2026-12-08",
+   "note": "A session that ends on a decision for you now leaves one entry with its options, and an action held until play ends raises one ask when it clears."
+  }
+ ]
+}

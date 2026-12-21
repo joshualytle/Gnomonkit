@@ -4,7 +4,9 @@
     item            id (int; shown as L<id>, or E<id> for an entry), text, kind ("lesson" | "entry"),
                     scope ("everywhere" | "repo:<name>" | "topic:<name>"), n (distinct sessions it came
                     from), sources (their ids), pinned, retired, by ("user" | "agent" | "import"),
-                    created, updated
+                    created, updated, evidence (YYYY-MM-DD of the newest evidence), corrected (learned in a
+                    session where the owner was correcting the agent), owner (YYYY-MM-DD the owner reworded
+                    it, else ""), was (its earlier texts, kept so a correction can find the copies of them)
 
 Where: GNOMONKIT_LESSONS_REGISTER when set; else lessons/register.json in the overlay, when there is
 one (GNOMONKIT_OVERLAY, or the folder two levels above the personal profile when it holds
@@ -33,6 +35,7 @@ from . import _text as T
 DUP_THRESHOLD = 0.5        # shingle Jaccard at or above this: "is this the same lesson?"
 GROUP_THRESHOLD = 0.3      # candidates this similar are one group
 TEXT_MAX = 600
+WAS_MAX = 5               # earlier texts kept per item, for the supersede check
 ALWAYS_MAX = 8             # the always-load few at session start
 MATCH_MAX = 5              # matched to one prompt
 FILE_MAX = 5               # named by one file
@@ -261,6 +264,11 @@ def load_for_hook(path: str | None = None) -> tuple:
     return idx["items"], idx
 
 
+def _day(v) -> str:
+    m = re.match(r"\d{4}-\d{2}-\d{2}", str(v or ""))
+    return m.group(0) if m else ""
+
+
 def normalise(i: dict) -> dict:
     sources = [str(s) for s in (i.get("sources") or []) if str(s).strip()]
     sources = list(dict.fromkeys(sources))
@@ -270,7 +278,11 @@ def normalise(i: dict) -> dict:
     return {"id": int(i["id"]), "text": str(i["text"]), "kind": "entry" if i.get("kind") == "entry" else "lesson",
             "scope": scope, "n": n, "sources": sources, "pinned": bool(i.get("pinned")),
             "retired": bool(i.get("retired")), "by": i.get("by") if i.get("by") in ("user", "agent", "import") else "user",
-            "created": str(i.get("created") or ""), "updated": str(i.get("updated") or i.get("created") or "")}
+            "created": str(i.get("created") or ""), "updated": str(i.get("updated") or i.get("created") or ""),
+            "evidence": _day(i.get("evidence")), "corrected": i.get("corrected") is True,
+            "owner": _day(i.get("owner")),
+            "was": [str(t)[:TEXT_MAX] for t in (i.get("was") if isinstance(i.get("was"), list) else [])
+                    if isinstance(t, str)][-WAS_MAX:]}
 
 
 def label(i: dict) -> str:
@@ -306,6 +318,10 @@ def check_text(text: str) -> str:
         raise ValueError("a lesson is one paragraph of up to %d characters (this is %d)" % (TEXT_MAX, len(t)))
     if _CONTROL.search(t):
         raise ValueError("a lesson can't hold control characters")
+    why = gate(t)
+    if why:
+        raise ValueError("%s. Add the owner's own words with a date, for example (owner, 2026-11-01: \"the owner's "
+                         "words\"), or leave it out; nothing was written." % why)
     try:
         return _scrub.scrub(t)
     except Exception as e:  # noqa: BLE001 - never store text the scrubber could not check
@@ -338,18 +354,24 @@ def _source_token(source: str | None) -> str:
 
 
 def add(items: list, text: str, scope: str = "everywhere", source: str | None = None, kind: str = "lesson",
-        by: str = "user", same_as=None, new: bool = False, pinned: bool = False) -> tuple:
+        by: str = "user", same_as=None, new: bool = False, pinned: bool = False, corrected: bool = False,
+        evidence: str | None = None) -> tuple:
     """(item, "added" | "merged"). Raises NearDuplicate when a similar item exists and neither
     same_as nor new says what to do; ValueError on a bad value. Changes `items` in place."""
     clean = check_text(text)
     scope = check_scope(scope)
     src = _source_token(source)
+    day = _day(evidence) if evidence else _now()[:10]
+    if evidence and not _day(evidence):
+        raise ValueError("--evidence is a date, YYYY-MM-DD")
     if same_as is not None:
         it = find(items, same_as)
         if src not in it["sources"]:           # a session already counted is not counted twice
             it["sources"].append(src)
             it["n"] = max(it["n"] + 1, len(it["sources"]))
         it["updated"] = _now()
+        it["evidence"] = max(it.get("evidence") or "", day)
+        it["corrected"] = bool(it.get("corrected")) or bool(corrected)
         return it, "merged"
     if not new:
         dup = near(items, clean)
@@ -357,9 +379,93 @@ def add(items: list, text: str, scope: str = "everywhere", source: str | None = 
             raise NearDuplicate(dup)
     it = {"id": max([i["id"] for i in items] + [0]) + 1, "text": clean, "kind": "entry" if kind == "entry" else "lesson",
           "scope": scope, "n": 1, "sources": [src], "pinned": bool(pinned), "retired": False,
-          "by": by if by in ("user", "agent", "import") else "user", "created": _now(), "updated": _now()}
+          "by": by if by in ("user", "agent", "import") else "user", "created": _now(), "updated": _now(),
+          "evidence": day, "corrected": bool(corrected), "owner": "", "was": []}
     items.append(it)
     return it, "added"
+
+
+
+# ---- guards: what is not injected, and why ---------------------------------------------------------
+# A lesson that calls an action owner-only, or hands the owner a step a tool refused an agent, is
+# learned from a refusal message or an agent's note, not from the owner. It is injected only with the
+# owner's own dated words. Withheld items are never dropped silently: `withheld` says why, and the
+# hook and `lessons list` print it.
+_OWNER = r"(?:owner|user|operator|human|maintainer)"
+_CLAIM = re.compile(
+    r"(?i)\b(?:only|just)\s+(?:the\s+)?%(o)s\s+(?:may|can|must|should|is\s+(?:allowed|able)\s+to|runs?)\b"
+    r"|\b(?:owner|maintainer)\s+only\s+(?:may|can|must|runs?)\b"
+    r"|\b(?:owner|maintainer)-only\b"
+    r"|\bmust\s+be\s+(?:typed|run|done|executed|approved)\s+by\s+(?:the\s+)?%(o)s\b"
+    r"|\b(?:in|at)\s+(?:his|her|their|your|the\s+%(o)s'?s?)\s+own\s+(?:terminal|console|shell|machine)\b"
+    r"|\b(?:refuses?|blocks?|denies|rejects?)\s+(?:agents?|sessions?|the\s+agent)\b"
+    r"[^.;]{0,80}\b(?:give|hand|tell|ask|run\s+(?:it|this|that))\b"
+    r"|\b(?:give|hand|tell|ask)\s+(?:the\s+)?%(o)s\b[^.]{0,60}\b(?:command|script|step)\b[^.]{0,30}\b(?:run|type|do)\b"
+    r"|\b%(o)s\s+(?:runs?|types?|does|must\s+run)\s+(?:this|it|that)\s+(?:themselves?|himself|herself|personally)\b"
+    % {"o": _OWNER})
+_OWN_HANDS = re.compile(r"(?i)\b(?:sign[- ]?in|log[- ]?in|passphrase|password|2fa|mfa|one-time code|biometric|"
+                        r"portal|own account|account only)\b")
+_FILE_PERM = re.compile(r"(?i)\b(?:acl|file permissions?|permissions? (?:on|of)|chmod|file mode|owner-only "
+                        r"(?:acl|file|folder|directory|permissions?|mode))\b")
+_QUOTE = re.compile(r"(?i)\b%s\b[ ,(:]*\d{4}-\d{2}-\d{2}\s*:\s*[\"\u201c\u2018'][^\"\u201d\u2019]{3,}" % _OWNER)
+
+
+def gate(text: str) -> str:
+    """"" when the text may be injected; else why not: it makes an owner-only claim, or restates a
+    refusal as a step for the owner, without the owner's dated quote. Steps that need the owner's own
+    hands or accounts, and file-permission facts, pass."""
+    t = " ".join(str(text or "").split())
+    if not _CLAIM.search(t) or _QUOTE.search(t):
+        return ""
+    if _OWN_HANDS.search(t) or _FILE_PERM.search(t):
+        return ""
+    return "an owner-only claim or restated refusal without the owner's dated quote"
+
+
+SAME_OVERLAP = 0.6         # a same-subject pair shares at least this share of the shorter text's content words
+SAME_SHARED = 5            # ... and at least this many words
+
+
+def same_subject(a: str, b: str) -> bool:
+    """Deterministic: content-word overlap of the shorter text of at least SAME_OVERLAP, with at least
+    SAME_SHARED shared words (stemmed, stop words dropped, distinct)."""
+    wa, wb = set(T.tokens(a)), set(T.tokens(b))
+    short = min(len(wa), len(wb))
+    if not short:
+        return False
+    shared = len(wa & wb)
+    return shared >= SAME_SHARED and shared / short >= SAME_OVERLAP
+
+
+def superseded(items: list) -> dict:
+    """{id: reason} for live lessons an owner's rewording of the same subject outranks. An item the
+    owner reworded (owner date set) is never superseded, nor is one whose newest evidence is on or
+    after the correction's date; one with no date can't show it is newer, so it is."""
+    owners = [i for i in items if i.get("owner") and not i.get("retired")]
+    out: dict = {}
+    if not owners:
+        return out
+    texts = {o["id"]: [o["text"]] + list(o.get("was") or []) for o in owners}
+    for i in items:
+        if i.get("retired") or i.get("owner"):
+            continue
+        have = dated(i)
+        for o in sorted(owners, key=lambda o: o["owner"], reverse=True):
+            if o["id"] == i["id"] or not (have < o["owner"]):
+                continue
+            if any(same_subject(i["text"], t) for t in texts[o["id"]]):
+                out[i["id"]] = "superseded by the owner's correction of %s (%s)" % (o["owner"], label(o))
+                break
+    return out
+
+
+def withheld(items: list) -> dict:
+    """{id: reason} for live items that are not injected: the gate's, then the supersede check's."""
+    out = {i["id"]: gate(i["text"]) for i in items if not i.get("retired")}
+    out = {k: v for k, v in out.items() if v}
+    for k, v in superseded(items).items():
+        out.setdefault(k, v)
+    return out
 
 
 # ---- import ------------------------------------------------------------------------------------
@@ -416,6 +522,8 @@ def import_items(items: list, path: str, keep_pins: bool = False) -> dict:
             clean = check_text(text[:TEXT_MAX])
         except ValueError:
             counts["skipped"] += 1
+            if gate(text[:TEXT_MAX]):
+                counts["withheld"] = counts.get("withheld", 0) + 1          # skipped by the owner-only gate, counted so it is reported
             continue
         srcs = d.get("sources") or d.get("source_sessions") or d.get("sessions") or []
         srcs = [str(s) for s in srcs] if isinstance(srcs, list) else []
@@ -436,7 +544,9 @@ def import_items(items: list, path: str, keep_pins: bool = False) -> dict:
             counts["unpinned"] += 1
         it = {"id": max([i["id"] for i in items] + [0]) + 1, "text": clean, "kind": kind,
               "scope": _scope_from(d.get("scope")), "n": max(n, len(srcs), 1), "sources": list(dict.fromkeys(srcs)),
-              "pinned": pinned and keep_pins, "retired": False, "by": "import", "created": _now(), "updated": _now()}
+              "pinned": pinned and keep_pins, "retired": False, "by": "import", "created": _now(), "updated": _now(),
+              "evidence": _day(d.get("evidence") or d.get("updated")) or _now()[:10], "corrected": d.get("corrected") is True,
+              "owner": "", "was": []}
         items.append(it)
         counts["added"] += 1
     return counts
@@ -464,9 +574,23 @@ def tag(i: dict, repo: str) -> str:
 
 
 def dated(i: dict) -> str:
-    """The day a lesson was last written down (YYYY-MM-DD), or '' when the register has no date."""
-    m = re.match(r"\d{4}-\d{2}-\d{2}", str(i.get("updated") or i.get("created") or ""))
-    return m.group(0) if m else ""
+    """The date of a lesson's newest evidence (YYYY-MM-DD); an owner's rewording is dated by itself, so the
+    later of the two. A register that predates the field gives the day it was last written; '' when it has
+    no date at all."""
+    day = max(_day(i.get("evidence")), _day(i.get("owner")))
+    return day or _day(i.get("updated") or i.get("created"))
+
+
+def line_tag(i: dict, repo: str) -> str:
+    """tag() plus the evidence date and, for a lesson learned in a session the owner corrected, a mark:
+    [L42 · 3 sessions · everywhere · 2026-11-05 · from a corrected session]. An undated lesson has no
+    empty field. Every injection path and `lessons list` use this."""
+    parts = [tag(i, repo)[1:-1]]
+    if dated(i):
+        parts.append(dated(i))
+    if i.get("corrected"):
+        parts.append("from a session the owner corrected")
+    return "[" + " · ".join(parts) + "]"
 
 
 _FLAG = re.compile(r"(?<![\w-])--[A-Za-z][\w-]{2,}")
@@ -490,9 +614,9 @@ def missing_names(i: dict, files, grep) -> list:
     return out
 
 
-def always_load(items: list, repo: str) -> list:
+def always_load(items: list, repo: str, skip=()) -> list:
     """Pinned items (entries first), then lessons scoped everywhere seen in two or more sessions, by n."""
-    live = [i for i in items if applies(i, repo)]
+    live = [i for i in items if applies(i, repo) and i["id"] not in skip]
     pinned = sorted((i for i in live if i["pinned"]), key=lambda i: (i["kind"] != "entry", -i["n"], i["id"]))
     common = sorted((i for i in live if not i["pinned"] and i["scope"] == "everywhere" and i["n"] >= 2),
                     key=lambda i: (i["kind"] != "entry", -i["n"], i["id"]))
@@ -506,7 +630,7 @@ def skip_prompt(prompt: str) -> bool:
     return len(set(T.tokens(p))) < MIN_PROMPT_TERMS
 
 
-def match_prompt(items: list, prompt: str, repo: str, shown=(), index: dict | None = None) -> list:
+def match_prompt(items: list, prompt: str, repo: str, shown=(), index: dict | None = None, skip=()) -> list:
     """Lessons matched to a prompt by bm25 over the register, kept only when all gates pass: at least
     MIN_SHARED distinct shared terms, their idf adds up to MIN_IDF_MASS, the score is within WITHIN_TOP
     of the best. Other repositories' lessons are dropped, this one's boosted; ids in `shown` (already
@@ -550,7 +674,7 @@ def match_prompt(items: list, prompt: str, repo: str, shown=(), index: dict | No
     avg = sum(lens) / len(lens) or 1.0
     scored = []
     for i, tfs, dl in hits:
-        if len(tfs) < MIN_SHARED or sum(idf[t] for t in tfs) < MIN_IDF_MASS:
+        if i["id"] in skip or len(tfs) < MIN_SHARED or sum(idf[t] for t in tfs) < MIN_IDF_MASS:
             continue
         s = 0.0
         for t, tf in tfs.items():
@@ -585,7 +709,7 @@ def _file_names(text: str) -> set:
     return out
 
 
-def match_file(items: list, path: str, repo: str, index: dict | None = None) -> list:
+def match_file(items: list, path: str, repo: str, index: dict | None = None, skip=()) -> list:
     """Lessons that name this file: its name with an extension (session_profile.py), or a longer
     path ending in it, as a whole token of the lesson text."""
     base = os.path.basename(str(path or "").replace("\\", "/").rstrip("/"))
@@ -594,9 +718,9 @@ def match_file(items: list, path: str, repo: str, index: dict | None = None) -> 
     want = base.casefold()
     if index is not None and isinstance(index.get("files"), dict):
         pool = [index["items"][j] for j in index["files"].get(want) or ()]
-        out = [i for i in pool if applies(i, repo)]
+        out = [i for i in pool if applies(i, repo) and i["id"] not in skip]
     else:
-        out = [i for i in _first([i for i in items if applies(i, repo)]) if want in _file_names(i["text"])]
+        out = [i for i in _first([i for i in items if applies(i, repo) and i["id"] not in skip]) if want in _file_names(i["text"])]
     return sorted(out, key=lambda i: (here(i, repo) is False, i["kind"] != "entry", -i["n"]))[:FILE_MAX]
 
 

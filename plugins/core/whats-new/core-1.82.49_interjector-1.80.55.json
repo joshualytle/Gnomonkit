@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.49",
+    "interjector": "1.80.55"
+   },
+   "date": "2026-12-19",
+   "note": "The watcher's judge for uncertain findings is now a secretary on a chosen route (API with a key command by default, or an opt-in one-shot call on your own plan, or the local agent), used only after a shipped trial passes on your machine, with per-pass and per-day call caps.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

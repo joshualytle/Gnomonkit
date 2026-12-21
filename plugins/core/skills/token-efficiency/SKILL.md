@@ -26,16 +26,35 @@ Quick reference of the highest-leverage rules:
   handoff (state, decisions, next step) to the memory or handoff file,
   then hand off yourself: run the `dispatch.py handoff ... --retire <your
   own id>` line the hook gives (interjector's session-dispatch). Never ask
-  the user to `/compact` or to start a session; the one exception is a
-  primary whose running subs report to its name, which may carry on into
-  compaction until they have reported. Auto-compaction may happen; once a
+  the user to `/compact` or to start a session; running subs are no reason to
+  wait, since the handoff moves them to the new session. Auto-compaction may happen; once a
   session has been compacted automatically `max_compactions` times
   (default 2), the same applies (`session-close`, then the handoff line).
+  A primary that has not handed off three prompts later is handed off by
+  dispatch from the handoff file it wrote (`context.auto_handoff`).
 - **After a compaction (§11.3):** the `compact_carryover` hook injects
   what the summary tends to drop (open PRs, running task and subagent
   ids, edited files, the unanswered question, the handoff file). Treat
   it as leads: check each item (task output, `gh pr view`, the file)
   before acting on it. It does not replace the handoff.
+- **Orchestrated work: the costs that multiply.** When one session runs
+  others, each of these is paid again per helper or per round:
+  - **A helper reports once**, at the end or once when blocked, never per
+    step. Every message wakes the orchestrator for a turn over its whole
+    context. Briefs say so; routine news goes to a digest, not a message.
+  - **The orchestrator batches** what it tells the user into one update and
+    hands off at its context budget rather than carrying a long context
+    through many small wakes.
+  - **Review rounds close classes, not instances**, and are capped
+    (`review-rounds`).
+  - **Version numbers are assigned before builders open PRs**, never picked
+    by each builder (`stacked-pr-conflicts`).
+  - **One full test run, where the project says.** Locally, run the tests
+    the change touches; the full suite runs once, in CI or locally where
+    there is none, not both (`ship-through-prs`).
+  - **A hold is re-checked before it is reported.** Re-read the condition
+    (`verify-before-asserting`); a stale "waiting for X" keeps work parked
+    for hours after X ended.
 - **Script what repeats:** a multi-step process that comes round again gets
   a script or skill, not another manual run (`automate-repeats`).
 - **Never re-read a file already in context.**

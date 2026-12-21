@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.23",
+    "interjector": "1.80.37"
+   },
+   "date": "2026-12-15",
+   "note": "A hard reset that loses no work no longer needs the interlock comment, and a refusal answered by the acknowledged re-issue no longer counts as a repeated block.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

@@ -58,13 +58,22 @@ Step 0 and the "Work items" section of the handoff (below) still apply.
    work-items skill). Then run `gnomonkit work list` and put what it
    shows in the close report, so open items whose Next step is stale are
    seen, not just the ones this session touched.
+   **Journal:** close every task this session left running in the
+   project's activity journal (`gnomonkit journal done --text "..."
+   --left-over "..."`; `gnomonkit journal day` lists them), and a
+   project's primary writes the day summary (`gnomonkit journal summary
+   --accomplished ... --goal ... --waiting ... --next ...`). The owner
+   reads the day from it (docs/JOURNAL.md).
 3. **Follow-ups written down:** grep your own messages for "remember",
    "make sure", "when you", "don't forget" — each one must live in a
    work item (or the project's tracker), not just chat or a memory file.
 4. **Version + release notes** per the project's rules, when user-visible
    changes shipped.
-5. **PR opened/refreshed** for the working branch (owner merges; agent
-   never merges).
+5. **PR opened/refreshed** for the working branch, and merged or handed
+   on by the merge setting (core:ship-through-prs): a PR nobody merges and
+   a merged one whose branch and worktree stay behind are both work the next
+   session cannot tell from unfinished. With session-dispatch, `merge <n>`
+   merges and removes the branch and worktree in one step.
 6. **Paste-ready handoff note** as the final message, in a single fenced
    markdown block: picking-up-at SHA, shipped arcs, owner-state notes,
    next item, open blockers, and a required `## Work items` section
@@ -91,9 +100,21 @@ session-dispatch installed, the last step is yours: run the
 line the notice gives, after telling the user the new session's name.
 Never end with "run /compact" or "start a fresh session from the handoff",
 and never ask the user to compact, or to start or open a session: that is
-the job dispatch does. The one exception: a primary whose running subs report to
-its name may carry on into compaction until they have reported, then
-hands off. Without session-dispatch, say where the handoff file is.
+the job dispatch does. Running subs are no reason to wait: the handoff
+moves them to the new session and tells each one, and tells the primaries
+this session orchestrates in other projects too, so never message them by
+hand to announce the successor. Without session-dispatch,
+say where the handoff file is.
+A handoff written under context pressure names at most one or two files
+to read: files read just before a compaction are re-attached after it, so
+a long reading list refills the window. Hand off to the project folder,
+not a worktree. If the handoff command is refused, do not retry it or
+promise it again: the context watch tells the user why, where the
+handoff file is and how to continue, so make sure that file is complete.
+A primary that has not handed off three prompts after the notice is
+handed off by dispatch itself, from the handoff file it wrote since the
+notice (with "handoff" in its name); without one, nothing starts until it
+exists. So write that file first, whatever happens next.
 7. **Rule harvest:** anything this session taught that generalizes across
    projects → propose it for Gnomonkit core or the user's overlay (see the
    central-rules-sync skill); project-specific lessons → the project's
@@ -112,5 +133,11 @@ hands off. Without session-dispatch, say where the handoff file is.
    - If `add` reports a near-duplicate, show it to the user. Then run it
      again with `--same-as L<n>` when it is the same lesson (its count goes
      up), or with `--new`.
+   - Mark `--corrected` when the session you learned it from was one where the user was correcting you; the lesson
+     is then shown marked, because it may record the very behaviour they corrected.
+   - Never write a lesson that says an action is owner-only, or that restates a tool's refusal text or your own
+     handoff note as a step for the owner, unless it carries the owner's own words with a date, for example
+     `(owner, 2026-11-01: "the deploy is mine, never run it")`. Steps that need the owner's own hands or
+     accounts (a sign-in, a passphrase) and file-permission facts are fine. `add` refuses the others.
    - Never add one the user did not agree to. Nothing here calls a model:
      the user's yes is the whole review.

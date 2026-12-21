@@ -53,6 +53,9 @@ nav button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--acc
 .tile .l{font-size:12.5px;color:var(--text2)}
 .tile .s{font-size:11.5px;color:var(--muted)}
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.chip{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:5px 12px;cursor:pointer;font-size:13px;min-height:32px}
+.chip[aria-pressed="true"]{border-color:var(--accent);color:var(--text);font-weight:600}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 th,td{text-align:left;padding:6px;border-bottom:1px solid var(--grid);vertical-align:top}
 th{font-size:12px;color:var(--text2);font-weight:600}
@@ -542,34 +545,128 @@ function workItem(r) {
   if (r.stale) s.append(el("span", "badge b-warn", "stale"));
   return s;
 }
+// Who has the ball, as the server worked it out: the user (an owner step), a session (a claim), or nobody.
+const BALL = {you: ["you", "b-warn"], session: ["a session", "b-ok"], nobody: ["nobody", "b-no-data"]};
+function ballBadge(r) { const [t, c] = BALL[r.ball] || BALL.nobody; return el("span", "badge " + c, t); }
+// The filters over the task list; "all" keeps the list grouped by state.
+const WORK_FILTERS = [["all", "All open", () => true], ["you", "Needs you", r => r.needs_you],
+  ["progress", "In progress", r => r.state === "active" && !r.stuck], ["stuck", "Stuck", r => r.stuck], ["done", "Done recently", null]];
+let WORK_FILTER = "all";
+function orchLogPanel(log, hide) {
+  const lines = (log && log.lines) || [], c = (log && log.counts) || {};
+  if (!lines.length) return null;
+  const p = panel("Orchestrator work log");
+  p.querySelector("h2").append(document.createTextNode(" " + lines.length + " open"),
+    ...(c.overdue ? [document.createTextNode(" "), el("span", "badge b-fail", c.overdue + " past check")] : []));
+  const when = r => r.overdue ? el("span", "badge b-fail", "past check") : (isNum(r.check_in_s) ? "in " + ago(r.check_in_s) : "—");
+  const link = r => { if (r.url && githubLink(r.url)) { const a = el("a", "", r.ref); a.href = githubLink(r.url); a.rel = "noopener noreferrer"; a.target = "_blank"; return a; } return r.link || "—"; };
+  const heads = ["Line", "Project"].concat(hide ? [] : ["What", "Ball", "Next"], ["Check", "Open for"], hide ? [] : ["Link"]);
+  const line = r => [r.id, r.project].concat(hide ? [] : [r.what, r.ball || "—", r.next || "—"], [when(r), ago(r.age_s)], hide ? [] : [link(r)]);
+  p.append(table(heads, lines.slice(0, 15).map(line)));
+  if (lines.length > 15) p.append(fold(lines.length - 15 + " more", table(heads, lines.slice(15).map(line))));
+  p.append(el("p", "note", "The orchestrating session's own list of threads it owes something on (gnomonkit orch). Lines past their check come first."));
+  return p;
+}
+function workChips(w, onPick) {
+  const c = w.counts || {}, n = {all: (w.items || []).length, you: c.needs_you || 0, progress: (w.items || []).filter(r => r.state === "active" && !r.stuck).length,
+    stuck: c.stuck || 0, done: c.done || 0};
+  const d = el("div", "chips");
+  d.setAttribute("role", "group"); d.setAttribute("aria-label", "Filter the task list");
+  for (const [key, label] of WORK_FILTERS) {
+    const b = el("button", "chip", label + " " + n[key]);
+    b.type = "button"; b.setAttribute("aria-pressed", String(WORK_FILTER === key));
+    b.addEventListener("click", () => { WORK_FILTER = key; onPick(); });
+    d.append(b);
+  }
+  return d;
+}
+function doneList(w, multi, hide) {
+  const rows = w.done || [];
+  const p = panel("Done in the last " + (w.done_days || 7) + " days (" + rows.length + ")");
+  const heads = ["Item"].concat(multi ? ["Repository"] : [], hide ? [] : ["Title"], ["Closed"]);
+  const line = r => { const it = workItem(r); if (r.needs_you) it.append(el("span", "badge b-warn", "your step")); return [it].concat(multi ? [r.repo] : [], hide ? [] : [r.title], [ago(r.closed_s) + " ago"]); };
+  p.append(table(heads, rows.slice(0, 15).map(line), [heads.length - 1]));
+  if (rows.length > 15) p.append(fold(rows.length - 15 + " more", table(heads, rows.slice(15).map(line), [heads.length - 1])));
+  return p;
+}
+// Accomplishments (core's journal accomplished): the major things done, by day and project, newest first.
+const DONE_KIND = {task: "", merge: "merged", "item-closed": "closed", "owner-step": "your step"};
+function accomplishedPanel(a, hide) {
+  const days = (a && a.days) || [];
+  if (!days.length) return null;
+  const p = panel("Accomplished");
+  const ext = (href, label) => { const x = el("a", "", label); const h = githubLink(href); if (h) { x.href = h; x.rel = "noopener noreferrer"; x.target = "_blank"; } return x; };
+  const dayBox = d => {
+    const box = el("div");
+    for (const pr of d.projects || []) {
+      const rows = (pr.major || []).map(x => {
+        const what = el("span", "", hide ? "" : (x.text || ""));
+        if (DONE_KIND[x.kind]) what.prepend(el("span", "badge " + (x.kind === "owner-step" ? "b-warn" : "b-ok"), DONE_KIND[x.kind]), document.createTextNode(" "));
+        const links = el("span");
+        if (x.ref) links.append(ext(x.url, x.ref));
+        for (const q of x.prs || []) links.append(document.createTextNode(" "), ext(q.url, "PR #" + q.number));
+        return [typeof x.at === "string" ? x.at.slice(11, 16) : "—", what, links];
+      });
+      const h = el("h3", "", pr.project + (pr.routine ? " (+" + pr.routine + " routine)" : ""));
+      box.append(h);
+      if (rows.length) box.append(table(["When", "What changed", "Link"], rows));
+    }
+    return box;
+  };
+  days.forEach((d, i) => {
+    const label = d.date + ": " + d.major + " major" + (d.routine ? ", " + d.routine + " routine" : "");
+    if (i < 2) { p.append(el("h3", "", label), dayBox(d)); } else p.append(fold(label, dayBox(d)));
+  });
+  p.append(el("p", "note", "Major: a finished task or merge naming a work item, or a closed work item (your own steps marked). Routine work is counted per project. From the journal and the work summary; nothing is written by hand."));
+  return p;
+}
 function renderWork(w, box) {
   if (!w) { box.append(emptyState("Work items", "The work summary could not be loaded.")); return; }
   const items = w.items || [], c = w.counts || {}, repos = w.repos || [], hide = !!w.hide_titles;
-  if (!items.length) {
+  const lp = orchLogPanel(w.log, hide);
+  if (lp) box.append(lp);
+  if (!items.length && !(w.done || []).length) {
     box.append(emptyState("Work items", w.empty
       ? "No work items read yet. Any gnomonkit work command (gnomonkit work list, for one) writes the summary this tab shows."
       : "No open work items in " + (repos.map(r => r.repo).join(", ") || "the repositories read so far") + "."));
+    const ap = accomplishedPanel(w.accomplished, hide);
+    if (ap) box.append(ap);
     return;
   }
-  box.append(tiles([[num(c.active || 0), "active", c.stale ? num(c.stale) + " with a stale claim" : "claimed by a session"],
+  box.append(tiles([[num(c.needs_you || 0), "need you", "owner steps waiting on you"],
+    [num(c.active || 0), "active", c.stale ? num(c.stale) + " with a stale claim" : "claimed by a session"],
+    [num(c.stuck || 0), "stuck", "stale claim, or blocked with nobody on it"],
     [num(c.blocked || 0), "blocked", "waiting on something"], [num(c.review || 0), "in review", "waiting for a review"],
-    [num(c.open || 0), "open", "nobody holds it"]]));
+    [num(c.open || 0), "open", "nobody holds it"], [num(c.done || 0), "done", "closed in the last " + (w.done_days || 7) + " days"]]));
   const multi = repos.length > 1;
-  for (const [state, label, badge] of WORK_STATES) {
-    const rows = items.filter(r => r.state === state);
-    if (!rows.length) continue;
-    const claim = state === "active" && !hide;
-    const heads = ["Item"].concat(multi ? ["Repository"] : [], hide ? [] : ["Title"], claim ? ["Claimed by"] : [], ["Last activity", "Age"]);
-    const nc = [heads.length - 2, heads.length - 1];
-    const line = r => [workItem(r)].concat(multi ? [r.repo] : [], hide ? [] : [r.title],
-      claim ? [r.claimed_by ? r.claimed_by + (r.machine ? " on " + r.machine : "") : "—"] : [], [ago(r.idle_s), ago(r.age_s)]);
-    const head = el("span", "badge " + badge, label);
-    const p = panel(label + " (" + rows.length + ")");
-    p.querySelector("h2").replaceChildren(head, document.createTextNode(" " + rows.length));
-    p.append(table(heads, rows.slice(0, 10).map(line), nc));
-    if (rows.length > 10) p.append(fold(rows.length - 10 + " more", table(heads, rows.slice(10).map(line), nc)));
-    box.append(p);
-  }
+  const list = el("div");
+  const draw = () => {
+    list.replaceChildren(workChips(w, draw));
+    if (WORK_FILTER === "done") { list.append(doneList(w, multi, hide)); return; }
+    const pick = (WORK_FILTERS.find(f => f[0] === WORK_FILTER) || WORK_FILTERS[0])[2];
+    const shown = items.filter(pick);
+    const groups = WORK_FILTER === "all" ? WORK_STATES : [[null, (WORK_FILTERS.find(f => f[0] === WORK_FILTER) || [])[1], "b-no-data"]];
+    if (!shown.length) list.append(el("p", "empty", "Nothing here."));
+    for (const [state, label, badge] of groups) {
+      const rows = state ? shown.filter(r => r.state === state) : shown;
+      if (!rows.length) continue;
+      const claim = !hide && rows.some(r => r.claimed_by);
+      const heads = ["Item"].concat(multi ? ["Repository"] : [], hide ? [] : ["Title"], ["Ball"], state ? [] : ["State"], claim ? ["Claimed by"] : [], ["Last activity", "Age"]);
+      const nc = [heads.length - 2, heads.length - 1];
+      const line = r => [workItem(r)].concat(multi ? [r.repo] : [], hide ? [] : [r.title], [ballBadge(r)], state ? [] : [r.state],
+        claim ? [r.claimed_by ? r.claimed_by + (r.machine ? " on " + r.machine : "") : "—"] : [], [ago(r.idle_s), ago(r.age_s)]);
+      const head = el("span", "badge " + badge, label);
+      const p = panel(label + " (" + rows.length + ")");
+      p.querySelector("h2").replaceChildren(head, document.createTextNode(" " + rows.length));
+      p.append(table(heads, rows.slice(0, 10).map(line), nc));
+      if (rows.length > 10) p.append(fold(rows.length - 10 + " more", table(heads, rows.slice(10).map(line), nc)));
+      list.append(p);
+    }
+  };
+  draw();
+  box.append(list);
+  const ap = accomplishedPanel(w.accomplished, hide);
+  if (ap) box.append(ap);
   box.append(el("p", "note", "Read from GitHub by gnomonkit work: " + repos.map(r => r.repo + (r.read_at ? " at " + r.read_at.replace("T", " ").slice(0, 16) + " UTC" : "")).join(", ")
     + ". Any work command refreshes it; this page never calls GitHub and never shows an issue's body." + (hide ? " Titles and claims are hidden (hide_titles)." : "")));
 }

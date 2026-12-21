@@ -64,6 +64,14 @@ def test_builtin_only_skips_the_denylist_but_keeps_builtin_patterns(repo):
     assert r.returncode == 1 and "home-path" in r.stdout
 
 
+def test_a_dependabot_sign_off_address_passes_but_other_addresses_still_fail(repo):
+    bot = "Signed-off-by: dependabot[bot] <" + "support" + "@" + "github.com>"
+    r = run(["--stdin", "commit-messages"], str(repo), stdin=bot)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = run(["--stdin", "commit-messages"], str(repo), stdin="Signed-off-by: x <" + REAL_EMAIL + ">")
+    assert r.returncode == 1
+
+
 def test_clean_tree_passes(repo):
     write(repo, "README.md", "A generic tool. Docs use %s and %s.\n" % (DOC_IP, OK_EMAIL))
     r = run(["--all"], str(repo))
@@ -175,6 +183,21 @@ def test_staged_mode_reads_index(repo):
     write(repo, "x.md", "built for %s\n" % FAKE_TERM)            # staged version is dirty
     (repo / "x.md").write_text("clean now\n", encoding="utf-8")   # working tree clean, not staged
     assert run(["--staged"], str(repo)).returncode == 1
+
+
+def test_an_unreadable_entry_fails_closed(repo):
+    # A gate that skipped what it could not open passed it unchecked.
+    (repo / "sub").mkdir()
+    r = run(["sub"], str(repo))                                    # a path that is not a readable file
+    assert r.returncode == 1 and "unreadable" in r.stdout, r.stdout + r.stderr
+    r = run(["missing.md"], str(repo))                             # an explicit path that is not there
+    assert r.returncode == 1 and "unreadable" in r.stdout
+
+
+def test_all_mode_skips_a_tracked_file_deleted_from_the_tree(repo):
+    write(repo, "gone.md", "plain\n")
+    (repo / "gone.md").unlink()
+    assert run(["--all"], str(repo)).returncode == 0
 
 
 def test_stdin_commit_message(repo):

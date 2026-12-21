@@ -87,6 +87,12 @@ def render(situations: dict, shadowed: dict | None = None) -> str:
 
 
 def main() -> int:
+    try:
+        import gk_start
+        if gk_start.lean(gk_start.read_payload()):
+            return 0        # the orchestrator routes work to sessions, not to skills: its lean start has no map
+    except Exception:  # noqa: BLE001 - in doubt, the map
+        pass
     situations = load_map()
     if not situations:
         return 0

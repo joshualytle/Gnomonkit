@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from . import _ado
@@ -53,37 +54,220 @@ LIST_LIMIT = 200
 
 # ---- gh ------------------------------------------------------------------------------------------
 class GhError(Exception):
-    """A `gh` call that did not succeed. kind: missing | auth | offline | not-found | failed."""
+    """A `gh` call that did not succeed. kind: missing | auth | offline | rate-limit | not-found | failed.
+    `reset` is the epoch second a rate limit lifts, when known."""
 
-    def __init__(self, message: str, kind: str = "failed"):
+    def __init__(self, message: str, kind: str = "failed", reset: float | None = None):
         super().__init__(message)
         self.kind = kind
+        self.reset = reset
 
 
 _AUTH = re.compile(r"auth login|not logged in|authentication|HTTP 401|bad credentials|requires authentication", re.I)
 _OFFLINE = re.compile(r"could not resolve host|dial tcp|connection (refused|reset|timed out)|network is unreachable|"
                       r"no such host|TLS handshake|i/o timeout|error connecting", re.I)
+_RATE = re.compile(r"rate limit|abuse detection|secondary rate|retry[- ]after|too many requests|HTTP 429", re.I)
 _NOT_FOUND = re.compile(r"could not resolve to|not found|HTTP 404|no git remotes|none of the git remotes|"
                         r"not a git repository|no default remote", re.I)
 
 
 def _classify(text: str) -> str:
-    for kind, rx in (("auth", _AUTH), ("offline", _OFFLINE), ("not-found", _NOT_FOUND)):
+    for kind, rx in (("rate-limit", _RATE), ("auth", _AUTH), ("offline", _OFFLINE), ("not-found", _NOT_FOUND)):
         if rx.search(text or ""):
             return kind
     return "failed"
 
 
-def gh(args, cwd: str | None = None, timeout: int = GH_TIMEOUT_S) -> str:
-    """Run `gh ARGS` and return its stdout. GhError (with a kind) on anything but success."""
+def rate_limit_reset(cwd: str | None = None) -> float | None:
+    """When GitHub's limit lifts (epoch seconds), from `gh api rate_limit` (which does not count against
+    the limit); None when it can't be read."""
+    try:
+        data = json.loads(gh(["api", "rate_limit"], cwd=cwd, timeout=15, _classify_rate=False) or "null")
+        times = [float(v["reset"]) for v in data["resources"].values()
+                 if isinstance(v, dict) and v.get("remaining") == 0]
+        return max(times) if times else None
+    except (GhError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def describe_rate_limit(reset: float | None) -> str:
+    if reset is None:
+        return "GitHub's rate limit refused the request; it usually lifts within the hour"
+    when = _dt.datetime.fromtimestamp(reset, _dt.timezone.utc).strftime("%H:%M UTC")
+    mins = max(0, int((reset - time.time()) / 60) + 1)
+    return "GitHub's rate limit refused the request; it resets at %s (in about %d min)" % (when, mins)
+
+
+def _pace():
+    """gk_ghpace from core's hooks folder (the GitHub pace every session shares), or None without it."""
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    try:
+        import gk_ghpace
+        return gk_ghpace
+    except ImportError:
+        return None
+
+
+# ---- REST for the calls that have a plain REST equivalent ---------------------------------------
+# `gh issue comment/close/create` and `gh label list/create` go through GitHub's GraphQL API, whose secondary
+# limit trips first when several sessions share one login; the REST API does the same job for these and has
+# its own, separate limits. Anything with a flag not listed here (a milestone, a reason, a default
+# repository) is left to gh as it was asked.
+_REST_FLAGS = {("issue", "comment"): {"--repo", "--body-file"}, ("issue", "close"): {"--repo"},
+               ("issue", "create"): {"--repo", "--title", "--body-file", "--label"},
+               ("label", "list"): {"--repo", "--limit", "--json"},
+               ("label", "create"): {"--repo", "--color", "--description"}}
+_LABEL_FIELDS = {"name", "color", "description"}
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _split(args, flags) -> tuple | None:
+    """(positionals, {flag: [values]}) of args[2:], or None when a flag is not in `flags` or has no value."""
+    pos, opts, i = [], {}, 2
+    while i < len(args):
+        a = str(args[i])
+        if a.startswith("-"):
+            if a not in flags or i + 1 >= len(args):
+                return None
+            opts.setdefault(a, []).append(str(args[i + 1]))
+            i += 2
+        else:
+            pos.append(a)
+            i += 1
+    return pos, opts
+
+
+def _one(opts, flag):
+    v = opts.get(flag) or []
+    return v[0] if len(v) == 1 else None
+
+
+def _read_body(path) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _api_json(call, method: str, path: str, payload: dict) -> str:
+    """`gh api -X METHOD PATH --input <payload as JSON>` through `call`; the payload goes as a file."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix="gk-api-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        return call(["api", "-X", method, path, "--input", tmp])
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _url_of(out: str) -> str:
+    try:
+        data = json.loads(out or "null")
+    except ValueError:
+        return ""
+    return str(data.get("html_url") or "") if isinstance(data, dict) else ""
+
+
+def rest_call(args):
+    """A function `f(call) -> stdout` that does what `gh ARGS` does through `gh api` (REST), answering as gh
+    would (the new issue's or comment's URL, the label list as JSON); None when ARGS has no plain REST
+    equivalent here. `call(api_args)` runs one gh call and returns its stdout (GhError on failure)."""
+    args = [str(a) for a in args or []]
+    key = tuple(args[:2])
+    if key not in _REST_FLAGS:
+        return None
+    split = _split(args, _REST_FLAGS[key])
+    if split is None:
+        return None
+    pos, opts = split
+    repo = _one(opts, "--repo")
+    if not repo or not _REPO.match(repo):
+        return None
+    if key == ("issue", "comment") and len(pos) == 1 and pos[0].isdigit() and _one(opts, "--body-file"):
+        body = _read_body(_one(opts, "--body-file"))
+        if body is None:
+            return None
+        return lambda call: _url_of(_api_json(call, "POST", "repos/%s/issues/%s/comments" % (repo, pos[0]),
+                                              {"body": body})) + "\n"
+    if key == ("issue", "close") and len(pos) == 1 and pos[0].isdigit():
+        return lambda call: (_api_json(call, "PATCH", "repos/%s/issues/%s" % (repo, pos[0]), {"state": "closed"}),
+                             "")[1]
+    if key == ("issue", "create") and not pos and _one(opts, "--title") is not None and _one(opts, "--body-file"):
+        body = _read_body(_one(opts, "--body-file"))
+        if body is None:
+            return None
+        labels = [x.strip() for v in opts.get("--label") or [] for x in v.split(",") if x.strip()]
+        payload = {"title": _one(opts, "--title"), "body": body}
+        if labels:
+            payload["labels"] = labels
+        return lambda call: _url_of(_api_json(call, "POST", "repos/%s/issues" % repo, payload)) + "\n"
+    if key == ("label", "list") and not pos:
+        fields = [f.strip() for f in (_one(opts, "--json") or "").split(",") if f.strip()]
+        if not fields or not set(fields) <= _LABEL_FIELDS:
+            return None
+        try:
+            limit = int(_one(opts, "--limit") or 30)
+        except ValueError:
+            return None
+
+        def labels_of(call):
+            got, page = [], 1
+            while len(got) < limit and page <= 20:
+                data = json.loads(call(["api", "-X", "GET", "repos/%s/labels" % repo, "-f", "per_page=100",
+                                        "-f", "page=%d" % page]) or "[]")
+                rows = data if isinstance(data, list) else []
+                got += [{f: x.get(f) for f in fields} for x in rows if isinstance(x, dict)]
+                if len(rows) < 100:
+                    break
+                page += 1
+            return json.dumps(got[:limit])
+        return labels_of
+    if key == ("label", "create") and len(pos) == 1:
+        payload = {"name": pos[0]}
+        if _one(opts, "--color"):
+            payload["color"] = _one(opts, "--color").lstrip("#")
+        if _one(opts, "--description") is not None:
+            payload["description"] = _one(opts, "--description")
+
+        def create(call):
+            try:
+                return _api_json(call, "POST", "repos/%s/labels" % repo, payload)
+            except GhError as e:
+                # REST's answer (gh prints the 422's body to stdout, so the message may hold only the status);
+                # callers look for gh's "already exists".
+                if "already_exists" in str(e) or "HTTP 422" in str(e):
+                    raise GhError(str(e) + " (the label already exists)", e.kind) from None
+                raise
+        return create
+    return None
+
+
+def gh(args, cwd: str | None = None, timeout: int = GH_TIMEOUT_S,
+       _classify_rate: bool = True, cache: bool = False) -> str:
+    """Run `gh ARGS` and return its stdout. GhError (with a kind) on anything but success. A call with a plain
+    REST equivalent (rest_call) goes as `gh api`; every call goes through the shared pace (gk_ghpace). `cache`: a read
+    for a list may be answered from the pace's shared read cache (never a read a decision rests on)."""
+    rest = rest_call(args)
+    if rest is not None:
+        return rest(lambda a: gh(a, cwd=cwd, timeout=timeout, _classify_rate=_classify_rate))
     exe = shutil.which("gh")
     if not exe:
         raise GhError("the GitHub CLI (gh) is not installed or not on PATH; install it and run `gh auth login`",
                       "missing")
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", NO_COLOR="1")
+    pace = _pace()
+    kw = dict(cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+              timeout=timeout, env=env, creationflags=NO_WINDOW)
     try:
-        r = subprocess.run([exe, *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, env=env, creationflags=NO_WINDOW)
+        r = pace.run([exe, *args], runner=subprocess.run, cache=cache, **kw) if pace is not None \
+            else subprocess.run([exe, *args], **kw)
     except FileNotFoundError:
         raise GhError("the GitHub CLI (gh) is not installed or not on PATH", "missing") from None
     except subprocess.TimeoutExpired:
@@ -93,6 +277,9 @@ def gh(args, cwd: str | None = None, timeout: int = GH_TIMEOUT_S) -> str:
     if r.returncode != 0:
         detail = re.sub(r"\s+", " ", (r.stderr or r.stdout or "").strip())[:300]
         kind = _classify(detail)
+        if kind == "rate-limit" and _classify_rate:
+            reset = rate_limit_reset(cwd)
+            raise GhError("gh %s: %s" % (" ".join(args[:2]), describe_rate_limit(reset)), kind, reset)
         hint = {"auth": " (not logged in? run `gh auth login`)", "offline": " (offline?)"}.get(kind, "")
         raise GhError("gh %s failed: %s%s" % (" ".join(args[:2]), detail or "exit %d" % r.returncode, hint), kind)
     return r.stdout
@@ -133,8 +320,8 @@ def ado_close(repo: str, n: int) -> None:
     _ado_call(_ado.Project(repo).close, n)
 
 
-def gh_json(args, cwd: str | None = None):
-    out = gh(args, cwd=cwd)
+def gh_json(args, cwd: str | None = None, cache: bool = False):
+    out = gh(args, cwd=cwd, cache=cache)
     try:
         return json.loads(out or "null")
     except ValueError:
@@ -222,14 +409,26 @@ def is_work_item(issue: dict) -> bool:
 
 
 def list_issues(repo: str, state: str = "open", since: str | None = None, limit: int = LIST_LIMIT,
-                bodies: bool = False, cwd: str | None = None, oldest_first: bool = False) -> list:
+                bodies: bool = False, cwd: str | None = None, oldest_first: bool = False,
+                cache: bool = True, fresh: bool = False) -> list:
     """Work items in `repo`, with their comments. state: open | closed | all. since: an ISO time; only
     items updated at or after it (GitHub search syntax, so a new comment counts as an update).
     oldest_first: least recently updated first, so a list cut at `limit` is the oldest part of the
-    range and a reader that keeps a cursor carries on from its last item."""
+    range and a reader that keeps a cursor carries on from its last item. A list of the open items (no
+    `since`, newest first) comes from the repository's shared snapshot (_gh_snapshot: one conditional REST read
+    of the repository's open issues that the owner list and the roadmap share, minutes old at most and read again
+    after a write to the repository from this machine). Any list may be minutes old unless the caller says it
+    needs fresh data: `fresh=True` (or `cache=False`) for a claim, a close, a merge, anything that acts on the
+    answer; a reader that keeps a cursor (`since`) always reads fresh."""
     if is_ado(repo):       # comments are read for the active items (claims) and, with bodies, for all
         return _ado_call(_ado.tagged, repo, WORK_LABEL, state, since, limit, oldest_first,
                          "all" if bodies else "active")
+    fresh = fresh or not cache
+    if state == "open" and not since and not oldest_first:
+        from . import _gh_snapshot as S
+        got = S.open_issues(repo, WORK_LABEL, fresh=fresh, cwd=cwd)
+        if got is not None:
+            return got[:limit]
     args = ["issue", "list", "--repo", repo, "--label", WORK_LABEL, "--state", state, "--limit", str(limit),
             "--json", ISSUE_FIELDS if bodies else LIST_FIELDS]
     terms = ["updated:%s..*" % since] if since else []   # a range rather than >=: no shell metacharacter
@@ -237,7 +436,7 @@ def list_issues(repo: str, state: str = "open", since: str | None = None, limit:
         terms.append("sort:updated-asc")
     if terms:
         args += ["--search", " ".join(terms)]
-    data = gh_json(args, cwd=cwd)
+    data = gh_json(args, cwd=cwd, cache=not fresh and not since)
     return [i for i in data if isinstance(i, dict) and isinstance(i.get("number"), int)] if isinstance(data, list) \
         else []
 
@@ -403,16 +602,37 @@ def summary(repo: str, issue: dict, stale_hours: float = DEFAULT_STALE_HOURS) ->
             "state": state_of(issue), "url": issue.get("url") or "https://github.com/%s/issues/%s" % (repo, issue.get("number")),
             "created": issue.get("createdAt"), "updated": issue.get("updatedAt"),
             "last_activity": last_activity(issue), "claimed_by": (claim or {}).get("session") or None,
-            "machine": (claim or {}).get("machine") or None, "stale": is_stale(issue, stale_hours)}
+            "machine": (claim or {}).get("machine") or None, "stale": is_stale(issue, stale_hours),
+            "owner": OWNER_STEP_LABEL in label_names(issue)}
+
+
+OWNER_STEP_LABEL = "gk:owner"        # an owner step (_owner_queue.OWNER_LABEL): the ball is with the user
+CLOSED_KEEP_DAYS = 14
+CLOSED_MAX = 100
+
+
+def _iso_epoch(s) -> float | None:
+    import calendar
+    try:
+        return float(calendar.timegm(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S")))
+    except (TypeError, ValueError):
+        return None
 
 
 def save_summaries(repo: str, issues: list, complete: bool, stale_hours: float = DEFAULT_STALE_HOURS) -> None:
     """Record what is open in `repo`. complete=True means `issues` is every open item there (so items
-    missing from it are gone); otherwise only the given items are added, updated or dropped (closed)."""
+    missing from it are gone); otherwise only the given items are added, updated or dropped (closed).
+
+    What closed is kept for CLOSED_KEEP_DAYS under "closed" (number, title, closed_at, owner), for the
+    portal's done-recently filter and its Done view: only an item read as closed (`work close`, or a read of
+    closed items) counts, with GitHub's closing time or the time of the close. An item that only left a
+    complete read's open list (a label removed, a transfer) is not counted as done."""
     data = read_summaries()
     repos = data.setdefault("repos", {})
     entry = repos.setdefault(repo, {})
     items = {} if complete else {str(i.get("number")): i for i in entry.get("items") or [] if isinstance(i, dict)}
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    closed = {str(c.get("number")): c for c in entry.get("closed") or [] if isinstance(c, dict)}
     for issue in issues:
         if not isinstance(issue, dict) or not isinstance(issue.get("number"), int) or not is_work_item(issue):
             if isinstance(issue, dict) and isinstance(issue.get("number"), int):
@@ -420,8 +640,15 @@ def save_summaries(repo: str, issues: list, complete: bool, stale_hours: float =
             continue
         if state_of(issue) == "closed":
             items.pop(str(issue["number"]), None)
+            closed[str(issue["number"])] = {
+                "number": issue["number"], "title": scrub_or_withhold(issue.get("title") or "", "title")[:200],
+                "closed_at": issue.get("closedAt") or now_iso, "owner": OWNER_STEP_LABEL in label_names(issue)}
         else:
             items[str(issue["number"])] = summary(repo, issue, stale_hours)
+            closed.pop(str(issue["number"]), None)          # reopened
+    cutoff = time.time() - CLOSED_KEEP_DAYS * 86400
+    keep = [c for c in closed.values() if (_iso_epoch(c.get("closed_at")) or 0) >= cutoff]
+    entry["closed"] = sorted(keep, key=lambda c: str(c.get("closed_at") or ""), reverse=True)[:CLOSED_MAX]
     entry["items"] = sorted(items.values(), key=lambda i: i.get("number") or 0)
     entry["read_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry["stale_hours"] = stale_hours

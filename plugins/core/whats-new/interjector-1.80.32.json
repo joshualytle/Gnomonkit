@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.32"
+   },
+   "date": "2026-12-14",
+   "note": "Finished sessions leave the session list: a retired primary is stopped once its successor has taken over (messages other sessions sent it no longer keep it), a retired primary whose leftover worktrees are clean and merged is archived, a sweep step that fails is counted and names what holds the folder, an empty or unknown `sweep --only` id is refused, and the Claude app entries are one line with a count."
+  }
+ ]
+}

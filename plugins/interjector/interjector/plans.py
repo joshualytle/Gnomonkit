@@ -33,11 +33,15 @@ def parse(out: str):
     return data if isinstance(data, dict) else None
 
 
-def decide(plan: dict, cap: int = DEFAULT_CAP) -> dict:
-    """{"start": [item], "check": [milestone title], "asks": [text], "waiting": [{item, why}]}."""
+def decide(plan: dict, cap: int = DEFAULT_CAP, hold: dict | None = None) -> dict:
+    """{"start": [item], "check": [milestone title], "asks": [text], "waiting": [{item, why}]}.
+
+    `hold` (interjector/limits.py) is set while a plan limit window runs hot: a ready item then waits with the
+    reason instead of starting, unless it is urgent (a work item labelled `urgent`). Nothing running is touched."""
     mode = plan.get("autonomy") or "check-ins"
     running = sum(1 for m in plan["milestones"] for i in m["items"] if i["state"] == "active" and not i.get("stale"))
     room = max(0, cap - running)
+    held = list((hold or {}).get("reasons") or []) if (hold or {}).get("hold") else []
     out = {"start": [], "check": [], "asks": [a["text"] for a in plan.get("asks") or []], "waiting": [],
            "mode": mode, "running": running, "cap": cap}
     for m in plan["milestones"]:
@@ -50,7 +54,10 @@ def decide(plan: dict, cap: int = DEFAULT_CAP) -> dict:
             out["check"].append(m["title"])
         elif m["state"] == "open":
             for i in m["items"]:
-                if i.get("ready") and room > 0:
+                if i.get("ready") and room > 0 and held and not i.get("urgent"):
+                    out["waiting"].append({"item": i["number"], "title": i["title"],
+                                           "why": ["held while the plan limit runs hot: " + r for r in held]})
+                elif i.get("ready") and room > 0:
                     out["start"].append({"number": i["number"], "title": i["title"], "touches": i["touches"]})
                     room -= 1
     # two items started in one tick must not overlap either: the scheduler holds back the later one
@@ -113,9 +120,9 @@ def stalled(plan: dict, live_names, now: float | None = None) -> list:
     return out
 
 
-def board_lines(plan: dict, cap: int = DEFAULT_CAP) -> list:
+def board_lines(plan: dict, cap: int = DEFAULT_CAP, hold: dict | None = None) -> list:
     """The plan for `dispatch board`: each milestone, then every item that waits, and why."""
-    d = decide(plan, cap)
+    d = decide(plan, cap, hold)
     lines = ["plan %s: %s, %d of %d running" % (plan["plan"], plan.get("autonomy"), d["running"], cap)]
     for m in plan["milestones"]:
         done = sum(1 for i in m["items"] if i["state"] == "closed")

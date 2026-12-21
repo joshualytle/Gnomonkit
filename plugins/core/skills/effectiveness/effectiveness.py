@@ -127,6 +127,16 @@ SMALL_GROWTH. Clamped to [BUDGET_MIN, BUDGET_MAX]. Confidence by sample size
 a low-confidence project keeps its current budget. The current budget is read
 from env.GNOMONKIT_CONTEXT_BUDGET in the project's .claude/settings.local.json
 or settings.json (at the cwd its transcripts record), else the global budget.
+An orchestrating primary (session-dispatch's roles.json: another project's
+primary names it as orchestrator, or it started a session in another project)
+grows its context far faster than an ordinary session, so its sessions are left
+out of the project's row and sized on their own, in "orchestrators" (the same
+rules; its current budget is env.GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET there,
+else the project's). Every row also carries the compaction point
+(autoCompactWindow there, else CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of the
+model's window, else COMPACT_SHARE of it, ESTIMATED) and a window_warning when
+it sits less than WINDOW_GAP above the recommended budget: a session past the
+budget would then be compacted before it hands off.
 Nothing is written to any project: applying a recommendation is left to the
 caller.
 
@@ -154,10 +164,10 @@ session, and est_cost_usd from
 MODEL_PRICES, labelled an API-equivalent estimate; an unlisted model has no
 cost and is counted as unpriced.
 
-SUBSCRIPTION. A schedule file (the core plugin's subscription_file option,
-GNOMONKIT_SUBSCRIPTION_FILE, else ~/.gnomonkit/subscription.json) lists
-{"from": "YYYY-MM", "plan", "monthly_usd"}; the latest from at or before a month
-is in effect. Plan dollars per day = monthly_usd / days in that month. Per
+SUBSCRIPTION. The plan status file's history (core's hooks/gk_planstatus.py,
+`gnomonkit plan set`; the old hand-kept subscription file is imported from once)
+lists {"from": "YYYY-MM", "plan", "monthly_usd"}; the latest from at or before a
+month is in effect. Plan dollars per day = monthly_usd / days in that month. Per
 month: plan dollars for the window's days in it, the API-equivalent cost, and
 their multiple. A project's or session's share = its part of each month's
 API-equivalent cost x that month's plan dollars in the window. Month to date:
@@ -205,7 +215,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-VERSION = "0.30.2"
+VERSION = "0.31.0"
 SCAN_VERSION = 12              # bump when scan_file's output changes; old cache entries are ignored
 LINE_CAP = 2_000_000
 CHARS_PER_TOKEN = 4
@@ -227,6 +237,10 @@ CORRECTION_PROMPTS = 5           # prompts after a compaction checked for a corr
 BUDGET_STEP = 50_000
 BUDGET_MIN = 150_000
 BUDGET_MAX = 500_000
+MODEL_WINDOW = 200_000           # the model's context window, unless a session shows the large one
+LARGE_WINDOW = 1_000_000
+COMPACT_SHARE = 0.9              # with no compaction point set, the harness compacts near this share (ESTIMATED)
+WINDOW_GAP = 50_000              # the compaction point must sit at least this far above the budget
 HARM_MARGIN = 0.10               # post re-read share above the pre share that counts as harm
 HARM_MIN_COMPACTIONS = 3
 CORRECTION_HARM_SHARE = 0.34     # share of compactions followed by a correction that counts as harm
@@ -1184,7 +1198,7 @@ def _main_checkout(cwd: str) -> str:
     if os.path.isdir(cwd):
         try:
             r = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir", "--git-common-dir"],
-                               capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+                               capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             out = r.stdout.split("\n") if r.returncode == 0 else []
             if len(out) >= 2 and out[0].strip() and out[1].strip():
                 git_dir, common = (os.path.normpath(os.path.join(cwd, x.strip())) for x in out[:2])
@@ -1478,11 +1492,38 @@ def _mean(xs: list):
     return round(sum(xs) / len(xs), 3) if xs else None
 
 
-def compaction_stats(sessions: dict, summaries: dict, cutoff_iso: str) -> dict:
-    """Per project (transcript folder name): base, growth per prompt, and every compaction with its harm signals."""
+def _load_orchestrator():
+    """core's hooks/gk_orchestrator.py: the one rule for which primaries orchestrate. None if missing."""
+    p = Path(__file__).resolve().parents[2] / "hooks" / "gk_orchestrator.py"
+    try:
+        spec = importlib.util.spec_from_file_location("gnomonkit_orchestrator", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def orchestrator_sessions(gk: Path) -> set:
+    """Session ids of the primaries that orchestrate, from session-dispatch's roles.json read as plain data, by
+    the rule in core's hooks/gk_orchestrator.py (the health check and context_watch use the same one)."""
+    go = _load_orchestrator()
+    if go is None:
+        return set()
+    try:
+        return go.orchestrator_ids(go.load_store(gk))
+    except Exception:
+        return set()
+
+
+def compaction_stats(sessions: dict, summaries: dict, cutoff_iso: str, pick=None) -> dict:
+    """Per project (transcript folder name): base, growth per prompt, and every compaction with its harm signals.
+    `pick(session id)` keeps only the sessions it says yes to (the orchestrators, or everything else)."""
     acc: dict = {}
     for s in sessions.values():
         f = s["main"]
+        if f and pick is not None and not pick(f.stem):
+            continue
         v = summaries.get(str(f)) if f else None
         if not v or not v.get("ctx") or not _in_window(v.get("last_ts") or "", cutoff_iso):
             continue
@@ -1529,16 +1570,50 @@ def compaction_stats(sessions: dict, summaries: dict, cutoff_iso: str) -> dict:
     return out
 
 
-def project_budget(cwd: str | None, default: int) -> tuple:
-    """The budget a project runs with now: env.GNOMONKIT_CONTEXT_BUDGET in its settings, else the global one."""
+def project_budget(cwd: str | None, default: int, key: str = "GNOMONKIT_CONTEXT_BUDGET") -> tuple:
+    """The budget a project runs with now: env.<key> in its settings, else the global one."""
     if cwd:
         for fn in ("settings.local.json", "settings.json"):
             d = _read_json(Path(cwd) / ".claude" / fn, {}, max_bytes=SETTINGS_MAX_BYTES)
             env = d.get("env") if isinstance(d, dict) else None
-            v = budget_value(env.get("GNOMONKIT_CONTEXT_BUDGET")) if isinstance(env, dict) else None
+            v = budget_value(env.get(key)) if isinstance(env, dict) else None
             if v:
                 return v, fn
     return default, "global"
+
+
+def project_compaction(cwd: str | None, window: int) -> tuple:
+    """(the context at which the harness compacts a project's sessions, where it came from): autoCompactWindow
+    in its settings, else CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of `window`, else COMPACT_SHARE of it."""
+    pct = None
+    if cwd:
+        for fn in ("settings.local.json", "settings.json"):
+            d = _read_json(Path(cwd) / ".claude" / fn, {}, max_bytes=SETTINGS_MAX_BYTES)
+            if not isinstance(d, dict):
+                continue
+            v = budget_value(d.get("autoCompactWindow"))
+            if v:
+                return v, fn
+            env = d.get("env") if isinstance(d.get("env"), dict) else {}
+            p = budget_value(env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))
+            if pct is None and p and p <= 100:
+                pct = (p, fn)
+    if pct:
+        return int(window * pct[0] / 100), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in " + pct[1]
+    return int(window * COMPACT_SHARE), "ESTIMATED"
+
+
+def window_check(p: dict, recommended: int) -> dict:
+    """The compaction point against a recommended budget: the gap, and a warning when it is under WINDOW_GAP."""
+    window = LARGE_WINDOW if any(x > MODEL_WINDOW for x in p.get("peaks") or []) else MODEL_WINDOW
+    at, src = project_compaction(p.get("cwd"), window)
+    gap = at - recommended
+    warn = None
+    if gap < WINDOW_GAP:
+        warn = ("the compaction point %s (%s) is %s the budget %s: a session past the budget is compacted before "
+                "it hands off; keep it at least %s above" % (_k(at), src, "under" if gap < 0 else "only %s above"
+                                                              % _k(gap), _k(recommended), _k(WINDOW_GAP)))
+    return {"window": window, "compact_at": at, "compact_source": src, "window_gap": gap, "window_warning": warn}
 
 
 def _k(x) -> str:
@@ -1594,18 +1669,33 @@ def recommend_budget(p: dict, current: int) -> dict:
             "correction_share": round(corr_share, 3)}
 
 
-def budgets(comp: dict, default: int, generated_at: str = "", since_days: float = 0) -> dict:
-    rows = []
-    for name, p in comp.items():
-        cur, src = project_budget(p["cwd"], default)
-        r = {"project": name, "cwd": p["cwd"], "source": src, "sessions": p["sessions"], "prompts": p["prompts"],
-             "base": p["base"], "growth_median": p["growth_median"], "growth_p90": p["growth_p90"],
-             "compactions": p["compaction"]["count"]}
-        r.update(recommend_budget(p, cur))
-        rows.append(r)
+def budgets(comp: dict, default: int, generated_at: str = "", since_days: float = 0,
+            orchestrators: dict | None = None) -> dict:
+    """Per project, the ordinary sessions' recommendation in "projects"; the orchestrating primaries' own, sized
+    from their sessions alone, in "orchestrators" (a separate list, so a caller that applies "projects" never
+    writes an orchestrator's figure into the project's ordinary budget)."""
+    def rows_of(stats: dict, role: str) -> list:
+        rows = []
+        for name, p in stats.items():
+            cur, src = project_budget(p["cwd"], default)
+            if role == "orchestrator":           # its own budget when the project sets one, else the project's
+                own, where = project_budget(p["cwd"], 0, "GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET")
+                if where != "global":
+                    cur, src = own, where
+            r = {"project": name, "cwd": p["cwd"], "source": src, "role": role,
+                 "setting": "GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET" if role == "orchestrator"
+                 else "GNOMONKIT_CONTEXT_BUDGET",
+                 "sessions": p["sessions"], "prompts": p["prompts"],
+                 "base": p["base"], "growth_median": p["growth_median"], "growth_p90": p["growth_p90"],
+                 "compactions": p["compaction"]["count"]}
+            r.update(recommend_budget(p, cur))
+            r.update(window_check(p, r["recommended"]))
+            rows.append(r)
+        return rows
     return {"schema": 1, "generated_at": generated_at, "since_days": since_days, "default_budget": default,
-            "step": BUDGET_STEP, "min": BUDGET_MIN, "max": BUDGET_MAX,
-            "label": "ESTIMATED (a recommendation from MEASURED inputs)", "projects": rows}
+            "step": BUDGET_STEP, "min": BUDGET_MIN, "max": BUDGET_MAX, "window_gap": WINDOW_GAP,
+            "label": "ESTIMATED (a recommendation from MEASURED inputs)", "projects": rows_of(comp, "ordinary"),
+            "orchestrators": rows_of(orchestrators or {}, "orchestrator")}
 
 
 # ---------------------------------------------------------------------------
@@ -2040,25 +2130,63 @@ def _fin(a: dict) -> dict:
     return a
 
 
-SUBSCRIPTION_HOWTO = ('to set usage against what you pay, write a JSON list such as [{"from": "2026-01", "plan": '
-                      '"<plan name>", "monthly_usd": 100}] to %s (one entry per plan change; the core plugin\'s '
-                      'subscription_file option or GNOMONKIT_SUBSCRIPTION_FILE points elsewhere)')
+SUBSCRIPTION_HOWTO = ('to set usage against what you pay, set your plan once with `gnomonkit plan set --name '
+                      '<plan name> [--price <USD a month>]` (each change adds an entry to the plan status file, %s)')
+
+
+def _planstatus():
+    """core's hooks/gk_planstatus.py, the plan status file's one reader. None if missing."""
+    p = Path(__file__).resolve().parents[2] / "hooks" / "gk_planstatus.py"
+    try:
+        spec = importlib.util.spec_from_file_location("gnomonkit_planstatus", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def plan_status_file(gk: Path | None = None) -> Path:
+    """The plan status file, whose history is the subscription schedule."""
+    return (gk or gnomonkit_home()) / "plan-status.json"
+
+
+def load_plan_schedule(gk: Path | None = None) -> dict:
+    """load_subscription()'s answer from the plan status file's history (the old subscription file imported in
+    memory until the status file is first written)."""
+    ps = _planstatus()
+    path = plan_status_file(gk)
+    out = {"status": "missing", "source": str(path), "schedule": [], "note": ""}
+    rows = ps.history(str(gk or gnomonkit_home())) if ps else []
+    if not rows:
+        out["note"] = SUBSCRIPTION_HOWTO % path
+        return out
+    out.update(status="ok", schedule=[{"from": r["from"], "plan": r["plan"], "monthly_usd": r["monthly_usd"]}
+                                      for r in rows])
+    return out
 
 
 def subscription_file(gk: Path | None = None) -> Path:
-    """The subscription schedule: the core plugin's subscription_file option, else ~/.gnomonkit/subscription.json."""
+    """The old hand-kept subscription schedule (read only to import it into the plan status file, and by
+    load_subscription when given): the core plugin's subscription_file option, else ~/.gnomonkit/subscription.json."""
     raw = (os.environ.get("CLAUDE_PLUGIN_OPTION_SUBSCRIPTION_FILE") or os.environ.get("GNOMONKIT_SUBSCRIPTION_FILE")
            or "").strip()
     return Path(raw).expanduser() if raw else (gk or gnomonkit_home()) / "subscription.json"
 
 
 def load_subscription(path: Path | None) -> dict:
-    """{"status": ok|missing|invalid, "source", "schedule": [{from, plan, monthly_usd}] sorted by from, "note"}."""
-    out = {"status": "missing", "source": str(path) if path else None, "schedule": [], "note": ""}
-    if not path or not path.is_file():
-        out["note"] = SUBSCRIPTION_HOWTO % (path or "~/.gnomonkit/subscription.json")
+    """{"status": ok|missing|invalid, "source", "schedule": [{from, plan, monthly_usd}] sorted by from, "note"}.
+    `path` holds a schedule list (the old subscription file) or a plan status file (its history); None reads the
+    plan status file in the Gnomonkit home."""
+    if path is None:
+        return load_plan_schedule(None)
+    out = {"status": "missing", "source": str(path), "schedule": [], "note": ""}
+    if not path.is_file():
+        out["note"] = SUBSCRIPTION_HOWTO % path
         return out
     raw = _read_json(path, None)
+    if isinstance(raw, dict):
+        raw = raw.get("history")
     rows = []
     if isinstance(raw, list):
         for r in raw:
@@ -2761,9 +2889,11 @@ def collect(since_days: float = 30, home: Path | None = None, gk: Path | None = 
 
     saved_sub = agg["reads_avoided"]
     ctx = main_context(sessions, summaries, cutoff_iso, budget or context_budget())
-    comp = compaction_stats(sessions, summaries, cutoff_iso)
+    orch = orchestrator_sessions(gk)
+    comp = compaction_stats(sessions, summaries, cutoff_iso, pick=lambda sid: sid not in orch)
+    comp_orch = compaction_stats(sessions, summaries, cutoff_iso, pick=lambda sid: sid in orch) if orch else {}
     gen_at = dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="seconds")
-    use = usage(sessions, summaries, cutoff_iso, now, load_subscription(subscription_path or subscription_file(gk)))
+    use = usage(sessions, summaries, cutoff_iso, now, load_subscription(subscription_path) if subscription_path else load_plan_schedule(gk))
     alloc = use.pop("_alloc", None)
     out = {
         "schema": 1, "generator": "gnomonkit core effectiveness", "version": VERSION,
@@ -2781,7 +2911,7 @@ def collect(since_days: float = 30, home: Path | None = None, gk: Path | None = 
         },
         "subagents": agg, "dispatched": dispatched_sessions(gk, sessions, summaries, cutoff_iso),
         "main_context": ctx, "digest": digest, "hooks": hooks,
-        "compaction": comp, "budgets": budgets(comp, ctx["budget"], gen_at, since_days),
+        "compaction": comp, "budgets": budgets(comp, ctx["budget"], gen_at, since_days, orchestrators=comp_orch),
         "readiness": readiness(sessions, summaries, cutoff_iso, sample_path, bench_dir),
         "usage": use,
         "activities": activities(sessions, summaries, cutoff_iso, alloc),
@@ -2882,6 +3012,13 @@ def table(m: dict) -> str:
         for r in sorted(b["projects"], key=lambda r: -r["sessions"])[:TOP_SESSIONS * 2]:
             lines.append("  %-37s %7s %7s %6s  %s" % (r["project"][:37], _n(r["current"]), _n(r["recommended"]),
                                                      r["confidence"], r["reason"][:70]))
+    for r in sorted(b.get("orchestrators") or [], key=lambda r: -r["sessions"])[:TOP_SESSIONS]:
+        lines.append("  %-37s %7s %7s %6s  %s" % (("orch " + r["project"])[:37], _n(r["current"]),
+                                                 _n(r["recommended"]), r["confidence"], r["reason"][:70]))
+    for r in (b.get("projects") or []) + (b.get("orchestrators") or []):
+        if r.get("window_warning"):
+            lines.append("  WINDOW  %s%s: %s" % ("orch " if r.get("role") == "orchestrator" else "", r["project"][:37],
+                                                r["window_warning"]))
     hk = m["hooks"]
     sug = sum(a["suggested"] for a in hk["router"].values())
     took = sum(a["taken"] for a in hk["router"].values())

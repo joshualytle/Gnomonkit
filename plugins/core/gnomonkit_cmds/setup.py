@@ -3,6 +3,11 @@
     gnomonkit setup [status]   what is set up and what is not
     gnomonkit setup done       the user went through setup: the first-run offer stops
     gnomonkit setup skipped    the user declined it: the offer stops ("Gnomonkit setup" restarts it any time)
+    gnomonkit setup progress STEP
+                               the onboarding step just finished (disclaimer, defaults, memory, advanced,
+                               launcher): a session start after an interrupted setup offers to resume after it
+    gnomonkit setup coverage   every setting and where onboarding covers it: asked, asked in a terminal,
+                               advanced, environment, recorded, or not read yet
     gnomonkit setup security   terminal only: the settings that are permissions, which an agent may not set
     gnomonkit setup remote on|off|status [--project DIR ...] [--client terminal|vscode|any]
                                for someone who works remotely or from the phone a lot: turns Claude Code's
@@ -31,7 +36,9 @@ import types
 
 from . import _common as C
 
-ACTIONS = ("status", "done", "skipped", "security", "remote")
+ACTIONS = ("status", "done", "skipped", "security", "remote", "progress", "coverage")
+# The onboarding skill's steps, in order; `setup progress <step>` records the one just finished.
+STEPS = ("disclaimer", "defaults", "memory", "advanced", "launcher")
 REMOTE_VALUES = ("on", "off", "status")
 REMOTE_SETTING = "remoteControlAtStartup"
 # What a person who dispatches sessions from a project must set themselves, in a terminal, for each
@@ -153,7 +160,8 @@ def register(sub) -> None:
                        description=__doc__.split("\n\n")[0])
     p.add_argument("action", nargs="?", default="status", choices=ACTIONS,
                    help="status (default), done, skipped, security (terminal only), or remote on|off|status")
-    p.add_argument("value", nargs="?", choices=REMOTE_VALUES, help="for remote: on, off or status (default)")
+    p.add_argument("value", nargs="?", help="for remote: on, off or status (default); for progress: the step just "
+                                            "finished (%s)" % ", ".join(STEPS))
     p.add_argument("--project", action="append", default=[], metavar="DIR",
                    help="for remote: a project you dispatch sessions from; prints its checklist (repeat for more)")
     p.add_argument("--client", choices=CLIENT_VALUES, default=None,
@@ -185,6 +193,9 @@ def status() -> int:
     state = st.get("state")
     if state in ("done", "skipped"):
         line = "%s (%s)" % (state, str(st.get("updated") or "")[:10])
+    elif state == "in-progress" and st.get("step") in STEPS:
+        nxt = next_step(st["step"])
+        line = "started, stopped after step %s: resume at %s" % (st["step"], nxt or "the finish (`setup done`)")
     else:
         line = "not done (offered at %d of %d session starts)" % (min(int(st.get("offers") or 0), C.MAX_OFFERS),
                                                                   C.MAX_OFFERS)
@@ -204,7 +215,9 @@ def status() -> int:
     print("Launcher:          %s" % _launcher_line())
     print("Remote Control:    %s" % remote_line())
     print("Primary client:    %s" % client_line())
-    print("Security settings: run `%s` in a terminal yourself" % C.command_line("setup", "security"))
+    print("Security settings: the owner answers `%s` themselves; an agent files that step with "
+          "`dispatch.py needs-owner`" % C.command_line("setup", "security"))
+    print("Blocks:            `%s` lists every check Gnomonkit adds that can stop something" % C.command_line("blocks"))
     if os.environ.get("GNOMONKIT_NO_ONBOARDING"):
         print("(GNOMONKIT_NO_ONBOARDING is set, so sessions here never offer setup.)")
     return 0
@@ -216,7 +229,8 @@ def record(state: str) -> int:
     C.write_onboarding(st)
     if state == "done":
         print("Recorded: setup done. The first-run offer stops.")
-        print("Last step, for the user in a terminal (an agent can't do it): %s" % C.command_line("setup", "security"))
+        print("Last step, for the owner (an agent can't do it): file it with session-dispatch's `dispatch.py "
+              "needs-owner --title \"...\" --command \"%s\"`; the owner sees it on the board." % C.command_line("setup", "security"))
     else:
         print('Recorded: setup skipped. The first-run offer stops; ask for "Gnomonkit setup" any time to run it.')
     return 0
@@ -225,9 +239,11 @@ def record(state: str) -> int:
 def security(args) -> int:
     if not C.is_terminal():
         raise C.CommandError(
-            "refused: `setup security` sets permissions an agent may not choose, so it runs only in a terminal "
-            "where you type the answers yourself (stdin and stdout must both be a terminal). Open a terminal and "
-            "run: %s" % C.command_line("setup", "security"))
+            "refused: `setup security` sets permissions an agent may not choose, so a person types its answers "
+            "themselves (stdin and stdout must both be a terminal). Nothing was changed. The owner sets grants, "
+            "token access, CI runners and guard switches on the board (Switches, on the phone); for the rest, file "
+            "the step with session-dispatch's `dispatch.py needs-owner --title \"...\" --command \"%s\"`."
+            % C.command_line("setup", "security"))
     sections = _security_modules()
     if not sections:
         print(COMING)
@@ -373,11 +389,43 @@ def remote(args) -> int:
     return 0
 
 
+def progress(step) -> int:
+    """Record the setup step just finished, so an interrupted setup resumes after it."""
+    if step not in STEPS:
+        raise C.CommandError("`setup progress` takes the step just finished: %s" % ", ".join(STEPS))
+    st = C.read_onboarding()
+    if st.get("state") in ("done", "skipped"):
+        print("Setup is already %s; nothing recorded. \"Re-run setup\" starts it again." % st["state"])
+        return 0
+    st["state"], st["step"] = "in-progress", step
+    C.write_onboarding(st)
+    nxt = next_step(step)
+    print("Recorded: setup step %s finished.%s" % (step, " Next: %s." % nxt if nxt else " Next: finish (`setup done`)."))
+    return 0
+
+
+def next_step(step) -> str | None:
+    """The step after `step` in the onboarding skill's order, or None after the last."""
+    i = STEPS.index(step) if step in STEPS else -1
+    return STEPS[i + 1] if i + 1 < len(STEPS) else None
+
+
 def run(args) -> int:
+    if args.value is not None and args.action not in ("remote", "progress"):
+        raise C.CommandError("`setup %s` takes no value" % args.action)
     if args.action == "status":
         return status()
     if args.action in ("done", "skipped"):
         return record(args.action)
+    if args.action == "progress":
+        return progress(args.value)
+    if args.action == "coverage":
+        from . import _onboarding_coverage as OC
+        print("Every setting, and where onboarding covers it (%s):\n" % OC.summary())
+        print(OC.markdown())
+        return 0
     if args.action == "remote":
+        if args.value is not None and args.value not in REMOTE_VALUES:
+            raise C.CommandError("`setup remote` takes one of: %s" % ", ".join(REMOTE_VALUES))
         return remote(args)
     return security(args)

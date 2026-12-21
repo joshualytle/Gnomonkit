@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.13",
+    "interjector": "1.80.21"
+   },
+   "date": "2026-12-12",
+   "note": "The session health check now warns before a session is forced to hand off, can raise a handoff budget within a limit you set once, and lists what each project loads at the start of a session."
+  }
+ ]
+}

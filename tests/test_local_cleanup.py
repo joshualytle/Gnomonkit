@@ -70,7 +70,7 @@ def disk(tmp_path):
         "kit@mk": [{"scope": "user", "version": "1.0.0"},
                    {"scope": "local", "projectPath": str(tmp_path / "gone-project"), "version": "1.0.0"}]}}))
     env = dict(os.environ, GNOMONKIT_HOME=str(home), CLAUDE_CONFIG_DIR=str(cfg), HOME=str(tmp_path),
-               USERPROFILE=str(tmp_path))
+               USERPROFILE=str(tmp_path), GNOMONKIT_HOLDING_DRIVES="off")  # never this machine's real holding folders
     return {"root": root, "main": main, "env": env, "tmp": tmp_path, "cfg": cfg}
 
 
@@ -131,7 +131,7 @@ def test_apply_safe_then_restore(disk):
     assert not (disk["root"] / "old-scratch").exists()
     listing = run(CLEAN, "list", env=disk["env"])
     batch = listing.split()[0]
-    run(CLEAN, "restore", batch, env=disk["env"])
+    rr = run(CLEAN, "restore", batch, env=disk["env"]); print("LISTING", listing, "RESTORE", rr)
     assert (disk["root"] / "old-scratch" / ".gnomonkit-made.json").exists()
 
 

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.81.0",
+    "interjector": "1.80.0"
+   },
+   "date": "2026-12-06",
+   "note": "Routine orchestration (tick findings, session reports, owner-page answers, the page drain) is now handled by scripts and small models, so the orchestrator wakes only for decisions, and `gnomonkit usage breakdown` shows where usage went."
+  }
+ ]
+}

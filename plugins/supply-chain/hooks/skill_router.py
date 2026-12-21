@@ -146,11 +146,9 @@ def _already_fired(session: str, skill: str, phase: str = "pre") -> bool:
     return fired
 
 
-PHRASING = {   # names the load: "evaluate against this skill" invites an answer from the name alone
-    "pre": ("Before continuing, load this skill with the Skill tool (skip it if already loaded this session), "
-            "check what you are ABOUT TO DO against it, and adjust if it applies:"),
-    "post": ("Load this skill with the Skill tool (skip it if already loaded this session), "
-             "check what you JUST DID against it, and correct it now if it applies:"),
+PHRASING = {   # no load order and no trigger quote (#965): the one-line rule is what a session acts on
+    "pre": "A rule that applies to what you are ABOUT TO DO; adjust if it fits:",
+    "post": "A rule that applies to what you JUST DID; correct it now if it fits:",
 }
 OVERRIDDEN = ("This project overrides the central skill for this step (.claude/gnomonkit-skills.json); "
               "follow its guidance instead:")
@@ -186,7 +184,6 @@ def main() -> int:
             continue
         lines.append("  skill: %s" % name)
         lines.append("    %s" % " ".join((r.get("say") or "").split()))
-        lines.append("    its stated trigger: %s" % " ".join((r.get("when") or "").split()))
     parts = [PHRASING[phase] + "\n" + "\n".join(lines)] if lines else []
     if redirected:
         parts.append(OVERRIDDEN + "\n" + "\n".join(redirected))

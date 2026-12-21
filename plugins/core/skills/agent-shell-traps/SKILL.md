@@ -1,6 +1,6 @@
 ---
 name: agent-shell-traps
-description: Activates when running tests or a build through a pipe, writing a PR body, a patch or cleanup script, re-running CI, or starting long jobs: your own tooling can report false success.
+description: "Activates when running tests or a build through a pipe, writing a PR body, a patch or cleanup script, re-running CI, or starting long jobs: your own tooling can report false success."
 ---
 
 > Full trigger text: Ways an agent's own tooling reports success it did not earn or destroys work it was asked to edit — pipelines that swallow a test suite's exit code, Python stdout that cannot encode a dash, heredocs that mangle long scripts, CI reruns that kill the live run, a tidy step that globs the working directory, patch scripts that double-apply on a re-run, and a debug binary under test that blocks its own rebuild. Activates when running a test suite or build through a pipe, writing a PR or issue body, running a long generated script, writing a cleanup step that deletes files, writing a search-and-replace patch script, re-running a cancelled CI run, or starting long jobs on a build you will need to replace.
@@ -98,7 +98,7 @@ current directory — often the test folder the script itself lives in.
 Committed files come back from git; uncommitted edits do not.
 
 - Never delete by glob unless the prefix is non-empty **and** inside the
-  folder you meant (`'.app-trash' in partial`), and escape user-shaped
+  folder you meant (`'.example-trash' in partial`), and escape user-shaped
   names first: `glob.escape()` — a version tag in square brackets is a
   character class to `glob`.
 - A cleanup that can run with nothing to clean must do nothing.

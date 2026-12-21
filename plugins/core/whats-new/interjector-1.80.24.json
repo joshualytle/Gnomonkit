@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.24"
+   },
+   "date": "2026-12-13",
+   "note": "Owner-queue steps now say whether they can be done on a phone or need a computer, and the list shows the phone ones first."
+  }
+ ]
+}

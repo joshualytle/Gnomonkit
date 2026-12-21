@@ -113,10 +113,10 @@ def test_rerun_over_readonly_git_objects(tmp_path):
 
 
 def test_round_env_is_an_allowlist(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "synthetic-not-real")
+    monkeypatch.setenv("EXAMPLE_SERVICE_TOKEN", "synthetic-not-real")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
     env = round_env(tmp_path, billing="subscription")
-    assert "CLOUDFLARE_API_TOKEN" not in env and "ANTHROPIC_API_KEY" not in env
+    assert "EXAMPLE_SERVICE_TOKEN" not in env and "ANTHROPIC_API_KEY" not in env
     assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" and Path(env["CLAUDE_CONFIG_DIR"]).is_relative_to(tmp_path)
     assert env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] == "1" and env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert Path(env["GIT_CONFIG_GLOBAL"]).is_file()
@@ -124,8 +124,10 @@ def test_round_env_is_an_allowlist(tmp_path, monkeypatch):
 
 
 def test_out_dir_refused_inside_a_repo(tmp_path, monkeypatch):
+    work = tmp_path / "work"                     # a work tree of its own: the export is not a git checkout
+    (work / ".git").mkdir(parents=True)
     with pytest.raises(ValueError):
-        check_out_dir(Path(__file__).resolve().parent / "out")          # inside the Gnomonkit work tree
+        check_out_dir(work / "sub" / "out")
     monkeypatch.setenv("GNOMONKIT_BENCH_FORBID", str(tmp_path / "projects"))
     with pytest.raises(ValueError):
         check_out_dir(tmp_path / "projects" / "bench-out")

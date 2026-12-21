@@ -10,10 +10,12 @@
     "about-to-start-building": [
       "before-you-build",
       "automate-repeats",
-      "work-items"
+      "work-items",
+      "planning-sessions"
     ],
     "examining-existing-work": [
       "diff-review",
+      "review-rounds",
       "verify-before-asserting",
       "owner-is-not-qa"
     ],

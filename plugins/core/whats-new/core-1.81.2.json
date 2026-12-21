@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.81.2"
+   },
+   "date": "2026-12-07",
+   "note": "The grants guard no longer refuses free text in a journal command or a name pattern in a read-only find, and now refuses a redirection after a work command."
+  }
+ ]
+}

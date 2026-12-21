@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.81.1"
+   },
+   "date": "2026-12-07",
+   "note": "A launch that only asks a tool for help is no longer blocked by the window guard."
+  }
+ ]
+}

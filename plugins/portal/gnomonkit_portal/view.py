@@ -246,11 +246,10 @@ def _readiness(m: dict) -> dict | None:
 # The collector's subscription note names the schedule file's real path, and `source` is that path, so
 # neither is served: the page gets the status and this text instead.
 SUB_NOTES = {
-    "missing": "No subscription schedule, so there is no share of plan. Add one to ~/.gnomonkit/subscription.json "
-               "(or the file the core plugin's subscription_file option names): a list of "
-               '{"from": "YYYY-MM", "plan": "<plan name>", "monthly_usd": <price>}, one entry per plan change.',
-    "invalid": "The subscription schedule has no usable entry, so there is no share of plan. Each entry needs "
-               '"from" (YYYY-MM) and a numeric "monthly_usd".',
+    "missing": "No subscription schedule, so there is no share of plan. Set your plan once with `gnomonkit plan set "
+               "--name <plan name> [--price <USD a month>]`: each change adds an entry to the plan status file.",
+    "invalid": "The subscription schedule has no usable entry, so there is no share of plan. Set your plan with "
+               "`gnomonkit plan set --name <plan name> --price <USD a month>`.",
 }
 
 
@@ -438,6 +437,7 @@ def public_view(m: dict, hide_titles: bool = False) -> dict:
 WORK_STATES = ("active", "blocked", "review", "open")
 WORK_REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 WORK_MAX = 200
+DONE_DAYS = 7          # "done recently": items closed this many days back (core keeps 14)
 
 
 def _epoch(v):
@@ -455,7 +455,7 @@ def work_view(data, hide_titles: bool = False, now: float | None = None) -> dict
     """The served Work tab. `data` is core's work summary file (or anything; bad input gives no items)."""
     now = time.time() if now is None else now
     repos_in = data.get("repos") if isinstance(data, dict) and isinstance(data.get("repos"), dict) else {}
-    items, repos = [], []
+    items, repos, done = [], [], []
     for repo, entry in repos_in.items():
         if not isinstance(repo, str) or not WORK_REPO.fullmatch(repo) or ".." in repo or not isinstance(entry, dict):
             continue
@@ -472,6 +472,12 @@ def work_view(data, hide_titles: bool = False, now: float | None = None) -> dict
                    "idle_s": int(max(0, now - last)) if last else None}
             row["stale"] = row["state"] == "active" and (i.get("stale") is True or (
                 hours > 0 and row["idle_s"] is not None and row["idle_s"] > hours * 3600))
+            # Who has the ball: the user for an owner step, a session for a claimed item, else nobody. Stuck: a
+            # claim nobody has touched past stale_hours, or blocked with nobody holding it.
+            row["needs_you"] = i.get("owner") is True
+            claimed = row["state"] == "active" and bool(text(i.get("claimed_by"), 80))
+            row["ball"] = "you" if row["needs_you"] else ("session" if claimed else "nobody")
+            row["stuck"] = row["stale"] or (row["state"] == "blocked" and row["ball"] == "nobody")
             if not hide_titles:
                 row["title"] = text(i.get("title"), TITLE_MAX) or "(untitled)"
                 for k, n in (("claimed_by", 80), ("machine", 60)):
@@ -479,12 +485,159 @@ def work_view(data, hide_titles: bool = False, now: float | None = None) -> dict
                         row[k] = text(i.get(k), n)
             items.append(row)
             n_items += 1
+        for c in (entry.get("closed") or [])[:WORK_MAX] if isinstance(entry.get("closed"), list) else []:
+            if not isinstance(c, dict) or type(c.get("number")) is not int or c["number"] <= 0:
+                continue
+            at = _epoch(c.get("closed_at"))
+            if at is None or now - at > DONE_DAYS * 86400:
+                continue
+            d = {"repo": repo, "number": c["number"], "url": "https://github.com/%s/issues/%d" % (repo, c["number"]),
+                 "closed_s": int(max(0, now - at)), "needs_you": c.get("owner") is True}
+            if not hide_titles:
+                d["title"] = text(c.get("title"), TITLE_MAX) or "(untitled)"
+            done.append(d)
         repos.append({"repo": repo, "items": n_items, **strs(entry, ("read_at",), 25)})
     items.sort(key=lambda r: (WORK_STATES.index(r["state"]), r["idle_s"] if r["idle_s"] is not None else 1e18))
+    done.sort(key=lambda r: r["closed_s"])
     counts = {s: sum(1 for r in items if r["state"] == s) for s in WORK_STATES}
     counts["stale"] = sum(1 for r in items if r["stale"])
-    return {"schema": 1, "items": items, "repos": sorted(repos, key=lambda r: r["repo"]), "counts": counts,
-            "hide_titles": bool(hide_titles)}
+    counts.update(needs_you=sum(1 for r in items if r["needs_you"]), stuck=sum(1 for r in items if r["stuck"]),
+                  done=len(done))
+    return {"schema": 1, "items": items, "done": done, "done_days": DONE_DAYS,
+            "repos": sorted(repos, key=lambda r: r["repo"]), "counts": counts, "hide_titles": bool(hide_titles)}
+
+
+# The orchestrator's work log (core's `gnomonkit orch`, docs/ORCH-LOG.md): $GNOMONKIT_HOME/orchlog/<project>.jsonl,
+# append-only add/note/close events. Only open lines are served: the id, the project's folder name, ages, whether
+# it is past its check, and, unless hide_titles is set, what/ball/next (the orchestrator's own words, capped). A
+# link is served only as a work-item reference (owner/name#N) with its URL rebuilt here; any other link is dropped.
+ORCH_ID = re.compile(r"O-\d{1,6}")
+ORCH_PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,99}")
+ORCH_REF = re.compile(r"([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})#(\d{1,7})")
+# The same reference as a GitHub link: https://github.com/<owner>/<name>/issues/<n> (or /pull/<n>).
+ORCH_GH = re.compile(r"https://github\.com/([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})/(?:issues|pull)/(\d{1,7})/?")
+ORCH_MAX = 200
+
+
+def _orch_fold(lines) -> dict:
+    out: dict = {}
+    for raw in lines:
+        try:
+            r = json.loads(raw)
+        except (ValueError, RecursionError):      # a bad or absurdly nested line costs that line only
+            continue
+        if not isinstance(r, dict) or not ORCH_ID.fullmatch(str(r.get("id") or "")):
+            continue
+        i, ev = r["id"], r.get("event")
+        if ev == "add" and i not in out:
+            out[i] = {k: r.get(k) for k in ("at", "what", "ball", "next", "check", "link")}
+        elif ev == "note" and i in out:
+            out[i].update({k: r[k] for k in ("what", "ball", "next", "check", "link") if r.get(k)})
+            out[i]["noted"] = r.get("at")
+        elif ev == "close" and i in out:
+            out[i]["closed"] = True
+    return out
+
+
+def orchlog_view(folder, hide_titles: bool = False, now: float | None = None) -> dict:
+    """The open work-log lines of every project under `folder` (a Path or str; missing gives none)."""
+    now = time.time() if now is None else now
+    rows = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        names = []
+    for name in names:
+        proj = name[:-6] if name.endswith(".jsonl") else ""
+        if not proj or not ORCH_PROJECT.fullmatch(proj) or ".." in proj:
+            continue
+        try:
+            # A bad byte costs its line only (core reads the log the same way), not the project's whole log.
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                folded = _orch_fold(fh)
+        except (OSError, UnicodeDecodeError):
+            continue
+        for i, x in folded.items():
+            if x.get("closed"):
+                continue
+            opened, check = _epoch_any(x.get("at")), _epoch_any(x.get("check"))
+            row = {"project": text(proj, 80), "id": i, "age_s": int(max(0, now - opened)) if opened else None,
+                   "overdue": bool(check is not None and check <= now),
+                   "check_in_s": int(check - now) if check is not None else None}
+            if not hide_titles:
+                row["what"] = text(x.get("what"), TITLE_MAX) or "(no text)"
+                for k, n in (("ball", 80), ("next", 120)):
+                    if text(x.get(k), n):
+                        row[k] = text(x.get(k), n)
+                link = text(x.get("link"), 120)
+                # The whole link must be the reference (owner/name#N or its GitHub URL): a path or a page
+                # that merely contains "#N" is not turned into a GitHub link.
+                link = (link or "").strip()
+                m = ORCH_REF.fullmatch(link) or ORCH_GH.fullmatch(link)
+                if m:
+                    row["ref"] = "%s#%s" % (m.group(1), m.group(2))
+                    row["url"] = "https://github.com/%s/issues/%s" % (m.group(1), m.group(2))
+                # Any other link (a path, a page, a session name) is not served: the page may show only a
+                # work-item reference, rebuilt here.
+            rows.append(row)
+    rows.sort(key=lambda r: (not r["overdue"], r["check_in_s"] if r["check_in_s"] is not None else 1e18))
+    rows = rows[:ORCH_MAX]
+    return {"lines": rows, "counts": {"open": len(rows), "overdue": sum(1 for r in rows if r["overdue"])}}
+
+
+# What was accomplished (core's journal/accomplished.json, `gnomonkit journal accomplished`): per day, per project,
+# the major items (one line of text the journal holds, its time, a work-item reference and links rebuilt from it,
+# and its kind) and a count of routine ones. Texts are hidden with hide_titles; the counts and refs stay.
+DONE_KINDS = ("task", "merge", "item-closed", "owner-step")
+ACC_DAYS = 14
+ACC_ITEMS = 40
+
+
+def accomplished_view(data, hide_titles: bool = False) -> dict:
+    days_in = data.get("days") if isinstance(data, dict) and isinstance(data.get("days"), list) else []
+    days = []
+    for d in days_in[:ACC_DAYS]:
+        if not isinstance(d, dict) or not isinstance(d.get("date"), str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", d["date"]):
+            continue
+        projs = []
+        for p in _list(d.get("projects"))[:50]:
+            name = basename(p.get("project")) if isinstance(p, dict) else None
+            if not name:
+                continue
+            major = []
+            for x in _list(p.get("major"))[:ACC_ITEMS]:
+                if not isinstance(x, dict):
+                    continue
+                m = ORCH_REF.fullmatch(str(x.get("ref") or ""))
+                row = {"kind": x.get("kind") if x.get("kind") in DONE_KINDS else "task",
+                       "at": text(x.get("at"), 30)}
+                if m:
+                    row["ref"] = "%s#%s" % (m.group(1), m.group(2))
+                    row["url"] = "https://github.com/%s/issues/%s" % (m.group(1), m.group(2))
+                    row["prs"] = [{"number": pr["number"], "url": "https://github.com/%s/pull/%d" % (m.group(1), pr["number"])}
+                                  for pr in _list(x.get("prs"))[:5]
+                                  if isinstance(pr, dict) and type(pr.get("number")) is int and pr["number"] > 0]
+                if not hide_titles:
+                    row["text"] = text(x.get("text"), TITLE_MAX) or "(no text)"
+                major.append(row)
+            routine = p.get("routine") if type(p.get("routine")) is int and p["routine"] >= 0 else 0
+            if major or routine:
+                projs.append({"project": name, "major": major, "routine": routine})
+        if projs:
+            days.append({"date": d["date"], "projects": projs, "major": sum(len(p["major"]) for p in projs),
+                         "routine": sum(p["routine"] for p in projs)})
+    return {"days": days, **strs(data if isinstance(data, dict) else {}, ("generated_at",), 40)}
+
+
+def _epoch_any(v):
+    """An ISO time with any offset (the work log writes local times with their offset), as epoch seconds."""
+    if not isinstance(v, str):
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)).timestamp()
 
 
 # Folder trust (core's `gnomonkit trust status --json`, read by trust.py). It names the user's own folders,

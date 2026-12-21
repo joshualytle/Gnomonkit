@@ -6,6 +6,8 @@ fragments at run time.
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 
@@ -49,8 +51,18 @@ def gh(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(fake.bindir))
     monkeypatch.setenv("FAKE_GH_DIR", str(fake.folder))
     monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
+    monkeypatch.setenv("GNOMONKIT_GH_PACE", "off")     # the shared GitHub pace never waits in a test
     monkeypatch.setenv("GNOMONKIT_MACHINE_LABEL", "lab-box")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    # The session list `work` reads for orphaned claims: a fake `claude agents` printing agents.json, where
+    # this session runs. Never the real one.
+    agents = tmp_path / "agents.json"
+    agents.write_text(json.dumps([{"sessionId": SID, "status": "busy"}]), encoding="utf-8")
+    lister = tmp_path / "fake_claude.py"
+    lister.write_text("import sys\nsys.stdout.write(open(%r, encoding='utf-8').read())\n" % str(agents),
+                      encoding="utf-8")
+    monkeypatch.setenv("GNOMONKIT_CLAUDE_CMD", json.dumps([sys.executable, str(lister)]))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
     project = tmp_path / "projects" / "sample-app"
     project.mkdir(parents=True)
     monkeypatch.chdir(project)
@@ -58,6 +70,8 @@ def gh(tmp_path, monkeypatch):
     work._VISIBILITY.clear()
     fake.project = project
     fake.home = tmp_path / "gk"
+    fake.agents = agents
+    fake.claude_config = tmp_path / "claude-config"
     fake.repo(REPO)
     yield fake
     C._CACHE.clear()
@@ -213,12 +227,14 @@ def test_project_repository_when_private_else_the_work_repository(gh, capsys, mo
     rc, out, _ = cli(capsys, "list")
     assert rc == 0 and "example-org/sample-app: 1 open" in out and "#3" in out
     work._VISIBILITY.clear()
+    os.remove(work._folder_cache_path())    # the folder answer is kept on disk for a while: let that time pass
     gh.repo("example-org/sample-app", visibility="PUBLIC", cwd=gh.project)
     rc, _, err = cli(capsys, "list")
     assert rc == 2 and "public" in err and "work.repo" in err
     monkeypatch.setenv("GNOMONKIT_WORK_REPO", REPO)
     seed(gh)
     work._VISIBILITY.clear()
+    os.remove(work._folder_cache_path())
     rc, out, _ = cli(capsys, "list")
     assert rc == 0 and REPO in out and "#7" in out
 
@@ -226,6 +242,76 @@ def test_project_repository_when_private_else_the_work_repository(gh, capsys, mo
 def test_no_repository_anywhere_says_how_to_set_one(gh, capsys):
     rc, _, err = cli(capsys, "list")
     assert rc == 2 and "work.repo" in err and "--repo" in err
+
+
+SSH = "git" + chr(64)     # built at run time: the ssh user part of a remote URL
+REAL_GIT = shutil.which("git")     # looked up before the fixture narrows PATH to the fake gh
+
+
+def _git_remote(folder, url, monkeypatch=None):
+    subprocess.run([REAL_GIT, "init", "-q", str(folder)], check=True)
+    subprocess.run([REAL_GIT, "-C", str(folder), "remote", "add", "origin", url], check=True)
+    if monkeypatch:
+        monkeypatch.setattr(work, "GIT", REAL_GIT)
+
+
+def test_rate_limited_lookup_names_the_limit_and_never_blames_the_profile(gh, capsys, monkeypatch):
+    monkeypatch.setattr(work, "_sleep", lambda s: None)
+    gh.fail("rate-limit")
+    rc, _, err = cli(capsys, "list")
+    assert rc == 2
+    assert "rate limit" in err and "resets at" in err
+    assert "no repository for work items" not in err and "no GitHub repository" not in err
+    assert "profile set" not in err
+
+
+def test_rate_limited_lookup_is_retried_with_a_pause(gh, capsys, monkeypatch):
+    pauses = []
+    monkeypatch.setattr(work, "_sleep", pauses.append)
+    gh.repo("example-org/sample-app", cwd=gh.project)
+    seed(gh)
+    gh.fail("rate-limit", times=2)
+    rc, out, err = cli(capsys, "list")
+    assert rc == 0, err
+    assert pauses == list(work.LOOKUP_PAUSES)
+    assert "example-org/sample-app" in out
+
+
+def test_rate_limit_falls_back_to_the_git_remote_name_without_a_network_call(gh, capsys, monkeypatch):
+    monkeypatch.setattr(work, "_sleep", lambda s: None)
+    _git_remote(gh.project, "https://github.com/example-org/sample-app.git", monkeypatch)
+    gh.fail("rate-limit")
+    assert work.remote_repo(str(gh.project)) == "example-org/sample-app"
+    rc, _, err = cli(capsys, "list")
+    assert rc == 2 and "example-org/sample-app" in err and "rate limit" in err
+    assert "profile set" not in err and "has no GitHub repository" not in err
+    # the name came from git: nothing was written, and the visibility was never assumed private
+    assert gh.writes() == []
+
+
+def test_rate_limit_with_a_work_repo_set_uses_it_and_ignores_the_unknown_folder(gh, capsys, monkeypatch):
+    monkeypatch.setattr(work, "_sleep", lambda s: None)
+    _git_remote(gh.project, SSH + "github.com:example-org/sample-app.git", monkeypatch)
+    monkeypatch.setenv("GNOMONKIT_WORK_REPO", REPO)
+    work._VISIBILITY[REPO.lower()] = (REPO, "PRIVATE")      # already looked up earlier in the run
+    gh.fail("rate-limit")
+    seed(gh)
+    assert work.resolve_repo(type("A", (), {"repo": None})()) == REPO
+
+
+def test_remote_repo_reads_common_url_shapes_and_none_without_a_remote(tmp_path, monkeypatch):
+    monkeypatch.setattr(work, "GIT", REAL_GIT)
+    for url in (SSH + "github.com:example-org/a-b.git", "ssh://" + SSH + "github.com/example-org/a-b",
+                "https://token" + chr(64) + "github.com/example-org/a-b/"):
+        d = tmp_path / ("r%d" % abs(hash(url)))
+        _git_remote(d, url)
+        assert work.remote_repo(str(d)) == "example-org/a-b"
+    other = tmp_path / "plain"
+    other.mkdir()
+    assert work.remote_repo(str(other)) is None
+    d = tmp_path / "elsewhere"
+    _git_remote(d, "https://git.example.invalid/example-org/a-b.git")
+    assert work.remote_repo(str(d)) is None
 
 
 def test_issue_without_the_work_label_is_refused(gh, capsys):
@@ -258,6 +344,54 @@ def test_live_claim_needs_a_reason_to_take(gh, capsys):
     rc, _, err = cli(capsys, "claim", "7", "--repo", REPO, "--take", "the other session was replaced")
     assert rc == 0, err
     assert "Taken over from `other-app:live`: the other session was replaced" in gh.get(REPO, 7)["comments"][-1]["body"]
+
+
+GONE = "0bad5e55-0000-4000-8000-000000000002"
+
+
+def test_a_claim_from_a_session_no_longer_running_here_is_orphaned_and_taken_without_a_reason(gh, capsys):
+    seed(gh, state="active", comments=[claim_comment("sample-app:sub", GONE[:8], "lab-box", 1)])
+    rc, out, _ = cli(capsys, "list", "--repo", REPO)
+    assert rc == 0 and "ORPHANED" in out and "no reason needed" in out and "STALE" not in out
+    rc, out, _ = cli(capsys, "list", "--repo", REPO, "--json")
+    assert json.loads(out)["items"][0]["orphaned"] is True
+    rc, out, _ = cli(capsys, "show", "7", "--repo", REPO)
+    assert "ORPHANED" in out
+    rc, _, err = cli(capsys, "claim", "7", "--repo", REPO)
+    assert rc == 2 and "--take needs no reason" in err
+    rc, out, err = cli(capsys, "claim", "7", "--repo", REPO, "--take")
+    assert rc == 0, err
+    assert "no longer runs on this machine" in gh.get(REPO, 7)["comments"][-1]["body"]
+
+
+def test_a_claim_is_not_orphaned_while_its_session_runs_or_from_another_machine(gh, capsys):
+    gh.agents.write_text(json.dumps([{"sessionId": GONE, "status": "idle"}, {"sessionId": SID, "status": "busy"}]),
+                         encoding="utf-8")
+    seed(gh, state="active", comments=[claim_comment("sample-app:sub", GONE[:8], "lab-box", 1)])
+    seed(gh, number=8, state="active", comments=[claim_comment("other-app:x", "77778888", "box-2", 1)])
+    rc, out, _ = cli(capsys, "list", "--repo", REPO)
+    assert rc == 0 and "ORPHANED" not in out
+    rc, _, err = cli(capsys, "claim", "7", "--repo", REPO, "--take")
+    assert rc == 2 and "needs a reason" in err
+
+
+def test_an_unlabelled_machine_needs_the_sessions_transcript_here(gh, capsys, monkeypatch):
+    monkeypatch.setenv("GNOMONKIT_MACHINE_LABEL", "")
+    seed(gh, state="active", comments=[claim_comment("sample-app:sub", GONE[:8], work.UNLABELLED, 1)])
+    rc, out, _ = cli(capsys, "list", "--repo", REPO)
+    assert "ORPHANED" not in out                 # another unlabelled machine's claim looks just the same
+    folder = gh.claude_config / "projects" / "sample-project"
+    folder.mkdir(parents=True)
+    (folder / (GONE + ".jsonl")).write_text("{}\n", encoding="utf-8")
+    rc, out, _ = cli(capsys, "list", "--repo", REPO)
+    assert "ORPHANED" in out
+
+
+def test_an_unreadable_session_list_marks_nothing_orphaned(gh, capsys):
+    gh.agents.write_text("not json", encoding="utf-8")
+    seed(gh, state="active", comments=[claim_comment("sample-app:sub", GONE[:8], "lab-box", 1)])
+    rc, out, _ = cli(capsys, "list", "--repo", REPO)
+    assert rc == 0 and "ORPHANED" not in out
 
 
 def test_stale_hours_comes_from_the_profile(gh, capsys):
@@ -374,3 +508,45 @@ def test_repos_to_index_reads_the_setting_and_the_known_repositories(gh, monkeyp
     (gh.home / "personal.toml").write_text('[work]\nrepo = "%s"\n' % REPO, encoding="utf-8")
     C._CACHE.clear()
     assert W.repos_to_index() == [REPO, "example-org/sample-app"]
+
+
+def test_the_summary_keeps_owner_steps_and_what_closed_recently(tmp_path, monkeypatch):
+    monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))      # noqa: E731
+    now = time.time()
+    lab = lambda *names: [{"name": n} for n in names]                         # noqa: E731
+    step = {"number": 21, "title": "Approve the layout", "state": "OPEN", "labels": lab("gk:work", "gk:blocked", "gk:owner")}
+    build = {"number": 22, "title": "Build it", "state": "OPEN", "labels": lab("gk:work", "gk:open")}
+    gone = {"number": 23, "title": "Will vanish", "state": "OPEN", "labels": lab("gk:work", "gk:open")}
+    W.save_summaries(REPO, [step, build, gone], complete=True)
+    items = {i["number"]: i for i in W.read_summaries()["repos"][REPO]["items"]}
+    assert items[21]["owner"] is True and items[22]["owner"] is False
+    # 22 closes (read as closed, with GitHub's time); 23 only leaves a complete read's open list (a label removed,
+    # a transfer), which is not a close; an old close drops out.
+    closed = dict(build, state="CLOSED", closedAt=iso(now - 3600))
+    old = {"number": 5, "title": "Ancient", "state": "CLOSED", "closedAt": iso(now - 40 * 86400), "labels": lab("gk:work")}
+    W.save_summaries(REPO, [closed, old], complete=False)
+    W.save_summaries(REPO, [step], complete=True)
+    entry = W.read_summaries()["repos"][REPO]
+    assert [i["number"] for i in entry["items"]] == [21]
+    got = {c["number"]: c for c in entry["closed"]}
+    assert set(got) == {22} and got[22]["closed_at"] == iso(now - 3600)
+    # Reopened: it leaves the closed list.
+    W.save_summaries(REPO, [dict(build, state="OPEN")], complete=False)
+    assert 22 not in {c["number"] for c in W.read_summaries()["repos"][REPO]["closed"]}
+
+
+def test_remote_repo_hides_the_console_window(tmp_path, monkeypatch):
+    seen = {}
+    real = subprocess.run
+
+    def spy(*a, **kw):
+        seen.update(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(work, "GIT", REAL_GIT)
+    monkeypatch.setattr(work.subprocess, "run", spy)
+    d = tmp_path / "r"
+    _git_remote(d, "https://git.example.invalid/example-org/a-b.git")
+    work.remote_repo(str(d))
+    assert seen.get("creationflags") == W.NO_WINDOW

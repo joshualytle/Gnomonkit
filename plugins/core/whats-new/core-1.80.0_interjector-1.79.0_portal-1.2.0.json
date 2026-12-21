@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.80.0",
+    "interjector": "1.79.0",
+    "portal": "1.2.0"
+   },
+   "date": "2026-12-06",
+   "note": "The board and the portal now show the major things completed each day, with when and a link, and count routine work per project."
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.5",
+    "interjector": "1.80.9"
+   },
+   "date": "2026-12-08",
+   "note": "The scripted tick no longer wakes the orchestrator for routine session reports, finished-issue close-out notes, or another project's work-log lines."
+  }
+ ]
+}

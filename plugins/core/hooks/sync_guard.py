@@ -110,18 +110,23 @@ _GK_VAR = re.compile(r"(\$GNOMONKIT_HOME|\$\{GNOMONKIT_HOME\}|\$env:GNOMONKIT_HO
 
 def expand(token: str) -> str:
     """~, $HOME, $env:USERPROFILE, %USERPROFILE% and GNOMONKIT_HOME at the start of a path, and Git Bash's
-    /c/... drive form on Windows."""
+    /c/... drive form (and /cygdrive/c/..., /mnt/c/...) on Windows."""
     m = _GK_VAR.match(token)
     if m:
         return gnomonkit_home() + token[m.end():]
     m = _HOME_VAR.match(token)
     if m:
         return os.path.expanduser("~") + token[m.end():]
-    if os.name == "nt":
-        m = re.match(r"/([A-Za-z])(?=/|$)", token)
-        if m:
-            return m.group(1) + ":/" + token[m.end():]
-    return token
+    return _win(token)
+
+
+def _win(p: str) -> str:
+    """A Git Bash, Cygwin or WSL drive path in its Windows form on Windows, through the shared helper."""
+    try:
+        import gk_grants as GR
+        return GR.from_msys(p)
+    except Exception:  # noqa: BLE001
+        return p
 
 
 def resolve(token: str, cwd: str) -> str:
@@ -516,7 +521,7 @@ def decide(payload: dict, pr_lookup=None) -> str | None:
     """The reason to deny this tool call, or None to allow it."""
     tool = payload.get("tool_name")
     ti = payload.get("tool_input") or {}
-    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    cwd = _win(str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
     if tool in WRITE_TOOLS:
         path = str(ti.get("file_path") or ti.get("notebook_path") or "")
         if under_sync(path, cwd):
@@ -531,7 +536,7 @@ def decide(payload: dict, pr_lookup=None) -> str | None:
 
 
 def main() -> int:
-    raw = ""
+    raw, payload = "", None
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
@@ -545,6 +550,13 @@ def main() -> int:
     if not reason:
         return 0
     print("BLOCKED by the sync gate's guard: %s" % reason, file=sys.stderr)
+    try:
+        import gk_blocks as B
+        B.record("sync_guard", "sync", payload.get("session_id") if isinstance(payload, dict) else None, "tool",
+                 payload=payload)
+        print(B.footer("sync_guard"), file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        pass
     return 2
 
 

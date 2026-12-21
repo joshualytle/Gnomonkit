@@ -164,6 +164,32 @@ def test_list_text_output(gh, capsys):
     assert rc == 0 and "nothing needs the owner" in out
 
 
+def test_a_rate_limited_read_says_so_and_keeps_the_last_good_list(gh, capsys, monkeypatch):
+    monkeypatch.setenv("GNOMONKIT_GH_CACHE_SECONDS", "0")         # the refusal must reach the list, not a cached read
+    for n in range(5):
+        file_step(capsys, "Synthetic step %d" % n, "s%d" % n)
+    monkeypatch.setenv("GNOMONKIT_GH_LIST_CACHE_SECONDS", "0")    # nor the repository's snapshot
+    assert len(queue(capsys, REPO)) == 5                           # a good read: kept on this machine
+    gh.fail("graphql-limit")                                      # a GraphQL limit no longer stops the list (REST)
+    assert len(queue(capsys, REPO)) == 5
+    gh.fail("offline")                                            # GitHub does not answer the list now
+    rc, out, err = owner(capsys, "list", "--repo", REPO)
+    assert rc == 0 and "could not read %s now" % REPO in out and "showing it as read" in out
+    assert "nothing needs the owner" not in out and out.count("Synthetic step") == 5
+    rc, out, err = owner(capsys, "list", "--repo", REPO, "--json")
+    data = json.loads(out)
+    assert rc == 0 and data["unread"] == [REPO] and len(data["items"]) == 5 and data["cached"][REPO]
+
+
+def test_a_failed_read_with_no_earlier_copy_fails_instead_of_showing_an_empty_queue(gh, capsys):
+    file_step(capsys, "Synthetic step", "s1", repo=OTHER)
+    gh.fail("offline")
+    rc, out, err = owner(capsys, "list", "--repo", OTHER)
+    assert rc == 3 and "no earlier copy" in out and "nothing needs the owner" not in out
+    rc, out, err = owner(capsys, "list", "--repo", OTHER, "--json")
+    assert rc == 3 and json.loads(out)["unread"] == [OTHER]
+
+
 def test_done_clears_the_item_and_closing_the_issue_does_too(gh, capsys):
     file_step(capsys, "Step A", "s1")
     file_step(capsys, "Step B", "s1")
@@ -189,6 +215,171 @@ def test_split_occurrence_reads_back_what_was_written():
     text = OQC.occurrence_text("s1", "Some words.", "run `thing` ```fenced```")
     command, detail = OQC.split_occurrence(text + "\n\n<sub>footer</sub>\n<!-- gk:work kind=\"owner\" -->")
     assert command == "run `thing` ```fenced```" and detail == "Some words."
+
+
+# ---- core: settled asks --------------------------------------------------------------------------------
+def pull(gh, repo, n, state="open", merged=False):
+    d = gh.load()
+    d["repos"][repo].setdefault("pulls", {})[str(n)] = {
+        "state": state, "merged_at": "2026-01-02T03:04:05Z" if merged else None}
+    gh.save(d)
+
+
+def listing(capsys, *extra):
+    rc, out, err = owner(capsys, "list", "--repo", REPO, "--json", *extra)
+    assert rc == 0, err
+    return json.loads(out)
+
+
+def test_an_ask_whose_linked_pull_request_merged_is_hidden_and_named(gh, capsys):
+    file_step(capsys, "Review the change", "s1", body="Waiting on https://github.com/%s/pull/40 to merge." % OTHER)
+    file_step(capsys, "Sign in", "s2")
+    pull(gh, OTHER, 40, state="closed", merged=True)
+    got = listing(capsys)
+    assert [i["title"] for i in got["items"]] == ["Sign in"]
+    assert [s["title"] for s in got["settled"]] == ["Review the change"]
+    assert got["settled"][0]["settled"] == "%s#40 merged" % OTHER
+    every = listing(capsys, "--all")
+    assert sorted(i["title"] for i in every["items"]) == ["Review the change", "Sign in"]
+    rc, out, err = owner(capsys, "list", "--repo", REPO)
+    assert "Review the change" not in out and "1 settled ask(s) hidden" in out
+
+
+def test_an_ask_with_any_open_or_unreadable_link_stays(gh, capsys):
+    file_step(capsys, "Two links", "s1", body="See %s#40 and %s#41." % (REPO, OTHER))
+    pull(gh, REPO, 40, state="closed", merged=True)
+    pull(gh, OTHER, 41, state="open")
+    file_step(capsys, "Missing link", "s2", body="See %s#99." % OTHER)        # 404: never settles on a guess
+    file_step(capsys, "No links", "s3")
+    got = listing(capsys)
+    assert got["settled"] == [] and len(got["items"]) == 3
+    pull(gh, OTHER, 41, state="closed")                                       # closed unmerged also settles
+    OQC._save_cache({})                                                       # the open state was cached
+    got = listing(capsys)
+    assert [s["title"] for s in got["settled"]] == ["Two links"]
+    assert got["settled"][0]["settled"] == "%s#40 merged; %s#41 closed" % (REPO, OTHER)
+
+
+def test_a_closed_work_item_settles_and_links_to_other_asks_do_not_count(gh, capsys):
+    gh.issue(OTHER, 7, "A work item", state="CLOSED")
+    file_step(capsys, "Step one", "s1", body="Blocked by %s#7." % OTHER)
+    file_step(capsys, "Step two", "s2", body="Same as %s#1, no other link." % REPO)
+    got = listing(capsys)
+    assert [s["title"] for s in got["settled"]] == ["Step one"]
+    assert [i["title"] for i in got["items"]] == ["Step two"]
+
+
+def test_a_newer_ask_that_replaces_an_older_one_settles_it(gh, capsys):
+    file_step(capsys, "Old step", "s1")
+    file_step(capsys, "New step", "s2", body="Replaces #1 with a shorter route.")
+    got = listing(capsys)
+    assert [s["title"] for s in got["settled"]] == ["Old step"]
+    assert got["settled"][0]["settled"] == "replaced by %s#2" % REPO
+
+
+def test_settle_names_the_asks_and_apply_closes_them_with_the_reason(gh, capsys):
+    file_step(capsys, "Review the change", "s1", body="Waiting on #40.")
+    file_step(capsys, "Sign in", "s2")
+    pull(gh, REPO, 40, state="closed", merged=True)
+    rc, out, err = owner(capsys, "settle", "--repo", REPO)
+    assert rc == 0 and "Review the change" in out and "#40 merged" in out and "--apply" in out
+    assert gh.get(REPO, 1)["state"] == "OPEN"                                 # a dry run changes nothing
+    rc, out, err = owner(capsys, "settle", "--repo", REPO, "--apply", "--json")
+    assert rc == 0, err
+    assert json.loads(out)["closed"] == [REPO + "#1"]
+    assert gh.get(REPO, 1)["state"] == "CLOSED" and gh.get(REPO, 2)["state"] == "OPEN"
+    assert "Settled: %s#40 merged." % REPO in gh.get(REPO, 1)["comments"][-1]["body"]
+    rc, out, err = owner(capsys, "settle", "--repo", REPO)
+    assert rc == 0 and "no settled asks" in out
+
+
+def test_link_states_keep_final_states_and_read_open_ones_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
+    seen = []
+    answers = {"o/r#1": "merged", "o/r#2": "open", "o/r#3": None}
+
+    def lookup(ref):
+        seen.append(ref)
+        return answers[ref]
+
+    refs = ["o/r#1", "o/r#2", "o/r#3"]
+    assert OQC.link_states(refs, lookup=lookup, now=1000.0) == {"o/r#1": "merged", "o/r#2": "open", "o/r#3": None}
+    seen.clear()
+    OQC.link_states(refs, lookup=lookup, now=1000.0 + 60)
+    assert seen == ["o/r#3"]                                  # an unread link is asked again; the rest is cached
+    seen.clear()
+    OQC.link_states(refs, lookup=lookup, now=1000.0 + OQC.LINK_TTL_S + 1)
+    assert sorted(seen) == ["o/r#2", "o/r#3"]                 # merged is final; open is read again
+
+
+def test_links_read_urls_full_refs_and_short_refs_but_not_the_ask_itself():
+    issue = {"number": 3, "title": "Merge %s#5" % OTHER, "comments": [
+        {"body": "Needs #8 and https://github.com/%s/issues/9 and #3 itself. Not page#12.\n"
+                 "<!-- gk:work kind=\"owner\" -->" % OTHER},
+        {"body": "a plain comment with #77, not an ask"}]}
+    # the ask names another repository, so its bare #8 could mean either: it is not matched to this one
+    assert OQC.links(REPO, issue) == [OTHER + "#5", OTHER + "#9"] and OQC.unsure(REPO, issue)
+    own = {"number": 3, "title": "t", "comments": [
+        {"body": "Needs #8 and https://github.com/%s/issues/9.\n<!-- gk:work kind=\"owner\" -->" % REPO}]}
+    assert OQC.links(REPO, own) == [REPO + "#8", REPO + "#9"] and not OQC.unsure(REPO, own)
+
+
+def long_steps(n=40):
+    return "\n".join("%d. Open the settings page and choose item number %d, then press Save." % (k, k)
+                     for k in range(1, n + 1))
+
+
+def test_a_long_ask_reaches_the_row_whole_and_the_row_carries_the_issue_body(gh, capsys):
+    steps, command = long_steps(), "run-this " + "x" * 900
+    file_step(capsys, "Long steps", "s1", command=command, body=steps)
+    item = listing(capsys)["items"][0]
+    assert item["detail"] == steps and len(item["detail"]) > 600 and "40. Open" in item["detail"]
+    assert item["command"] == command
+    assert "A step only the owner can take" in item["body"] and item["body_cut"] is False
+
+
+def test_a_huge_issue_body_says_it_was_cut(gh, capsys):
+    file_step(capsys, "Huge body", "s1")
+    d = gh.load()
+    d["repos"][REPO]["issues"]["1"]["body"] = "y" * (OQC.MAX_BODY + 50)
+    gh.save(d)
+    item = listing(capsys)["items"][0]
+    assert len(item["body"]) == OQC.MAX_BODY and item["body_cut"] is True and item["url"]
+
+
+def test_the_command_and_words_come_from_the_newest_ask_only(gh, capsys):
+    file_step(capsys, "A step", "s1", command="old-command --flag", body="Old words.")
+    file_step(capsys, "A step", "s2", body="New words, no command.")
+    item = listing(capsys)["items"][0]
+    assert item["command"] == "" and item["detail"] == "New words, no command."
+    file_step(capsys, "A step", "s3")
+    item = listing(capsys)["items"][0]
+    assert item["command"] == "" and item["detail"] == ""
+
+
+def test_settle_judges_only_the_newest_asks_links(gh, capsys):
+    file_step(capsys, "Review", "s1", body="Waiting on #40.")
+    file_step(capsys, "Review", "s2", body="Now waiting on #41 instead.")
+    pull(gh, REPO, 40, state="closed", merged=True)
+    pull(gh, REPO, 41, state="open")
+    got = listing(capsys)
+    assert got["settled"] == [] and [i["title"] for i in got["items"]] == ["Review"]
+    file_step(capsys, "Other", "s3", body="Waiting on #40.")
+    file_step(capsys, "Other", "s4", body="Nothing linked any more.")
+    got = listing(capsys)
+    assert got["settled"] == [] and len(got["items"]) == 2
+
+
+def test_a_bare_number_is_never_matched_across_repositories(gh, capsys):
+    file_step(capsys, "Mixed", "s1", body="Waiting on %s#41 and #40." % OTHER)
+    pull(gh, REPO, 40, state="closed", merged=True)
+    pull(gh, OTHER, 41, state="closed", merged=True)
+    pull(gh, OTHER, 40, state="open")
+    got = listing(capsys)
+    assert got["settled"] == [] and [i["title"] for i in got["items"]] == ["Mixed"]    # unsure: never on a guess
+    file_step(capsys, "Own", "s2", body="Waiting on #40.")
+    got = listing(capsys)
+    assert [s["title"] for s in got["settled"]] == ["Own"]
 
 
 # ---- the dispatch side --------------------------------------------------------------------------------
@@ -245,8 +436,12 @@ def test_fetch_reads_each_repository_once_and_orders_by_blocked(tmp_path, monkey
 def test_fetch_is_silent_when_core_fails_or_the_lookup_is_off(tmp_path, monkeypatch):
     monkeypatch.setenv("GNOMONKIT_OWNER_QUEUE", "on")
     a = git_folder(tmp_path, "a", "https://github.com/%s.git" % REPO)
-    assert Q.fetch([a], runner=lambda cwd, *argv: (2, "", "gh is not logged in")) == {"owner": [], "work": []}
-    assert Q.fetch([a], runner=lambda cwd, *argv: (0, "not json", "")) == {"owner": [], "work": []}
+    got = Q.fetch([a], runner=lambda cwd, *argv: (2, "", "gh is not logged in"))
+    assert got["owner"] == [] and got["work"] == [] and got["complete"] is True      # refused for good: whole
+    got = Q.fetch([a], runner=lambda cwd, *argv: (0, "not json", ""))
+    assert got["owner"] == [] and got["work"] == [] and got["complete"] is False     # garbled: not whole
+    got = Q.fetch([a], runner=lambda cwd, *argv: (1, "", "API rate limit already exceeded"))
+    assert got["owner"] == [] and got["complete"] is False
     monkeypatch.setenv("GNOMONKIT_OWNER_QUEUE", "off")
     boom = runner_for({})
     assert Q.fetch([a], runner=boom) == {"owner": [], "work": []} and boom.calls == []
@@ -263,7 +458,7 @@ def test_sessions_are_matched_by_name_or_by_the_short_id_in_a_default_name():
 
 def test_text_lines_lead_with_the_count_and_show_the_command():
     lines = Q.text_lines([item(REPO + "#2", ["s1", "s2"], "Approve it", command="gnomonkit approve it")])
-    assert lines[0] == "Needs you: 1 step, 2 sessions blocked"
+    assert lines[0] == "Needs you: 1 step, 2 sessions blocked: 0 on the phone, 1 at the computer"
     assert any("run: gnomonkit approve it" in x for x in lines)
     assert Q.text_lines([]) == []
 
@@ -385,3 +580,113 @@ def test_dispatch_board_writes_a_page_and_json(dispatch_env, gh, tmp_path):
     assert data["owner_queue"][0]["title"] == "Sign in" and data["sessions"][0]["owner_items"] == [REPO + "#1"]
     rc, out, err = run("board", "--watch", "0", env_extra=extra)
     assert rc == 2 and "above 0" in err
+
+
+# ---- where an owner step can be done: phone or pc ----------------------------------------------------
+def where_row(rows, ref):
+    return next(r for r in rows if r["ref"] == ref)
+
+
+def test_where_rule_command_script_or_drive_path_is_pc_link_or_plain_question_is_phone():
+    f = OQC.classify_where
+    assert f("", "", "") == "phone"                                            # a plain question
+    assert f("https://example.org/settings/tokens", "", "") == "phone"          # only a web link
+    assert f("https://example.org/a https://example.org/b", "", "") == "phone"
+    assert f("tool login --web", "", "") == "pc"                                # a command
+    assert f("C:\\Scripts\\step-one.ps1", "", "") == "pc"                       # a script path
+    assert f("G:\\Shared\\run-step.ps1", "", "") == "pc"                        # a drive path
+    assert f("/opt/scripts/step.sh", "", "") == "pc"
+    assert f("https://example.org/x then tool login", "", "") == "pc"          # a link plus a command: unsure
+    assert f("", "", "Run this:\n```\ntool login\n```") == "pc"                 # a step hidden in the words
+    assert f("", "Which name do you prefer?", "Pick one of the two.") == "phone"
+
+
+def test_a_filed_step_carries_where_and_the_flag_wins(gh, capsys):
+    file_step(capsys, "Run the setup script", "sub:a/x", command="tool setup --all")
+    rc, out, _ = owner(capsys, "file", "--repo", REPO, "--title", "Pick a colour", "--as", "sub:a/y", "--json",
+                       "--where", "pc")
+    assert rc == 0
+    rc, out, _ = owner(capsys, "list", "--repo", REPO, "--json")
+    rows = json.loads(out)["items"]
+    a, b = where_row(rows, REPO + "#1"), where_row(rows, REPO + "#2")
+    assert (a["where"], a["where_set"]) == ("pc", False)                        # guessed from its command
+    assert (b["where"], b["where_set"]) == ("pc", True)                         # said on filing, though a question
+    assert "gk:where-pc" in gh.labels_of(REPO, 2)
+
+
+def test_where_must_be_phone_or_pc(gh, capsys):
+    with pytest.raises(SystemExit):
+        owner(capsys, "file", "--repo", REPO, "--title", "x", "--where", "tablet")
+
+
+def test_asking_again_with_where_changes_it_and_without_keeps_it(gh, capsys):
+    owner(capsys, "file", "--repo", REPO, "--title", "Approve the change", "--as", "s:a", "--where", "phone")
+    owner(capsys, "file", "--repo", REPO, "--title", "Approve the change", "--as", "s:b")
+    labels = gh.labels_of(REPO, 1)
+    assert "gk:where-phone" in labels and "gk:where-pc" not in labels
+    owner(capsys, "file", "--repo", REPO, "--title", "Approve the change", "--as", "s:c", "--where", "pc")
+    labels = gh.labels_of(REPO, 1)
+    assert "gk:where-pc" in labels and "gk:where-phone" not in labels
+
+
+def test_open_items_without_the_label_get_the_rule_when_read(gh, capsys):
+    gh.issue(REPO, 7, "Open the settings page", labels=["gk:owner"])
+    rows = json.loads(owner(capsys, "list", "--repo", REPO, "--json")[1])["items"]
+    r = where_row(rows, REPO + "#7")
+    assert (r["where"], r["where_set"]) == ("phone", False)                     # nothing was written
+    assert gh.labels_of(REPO, 7) == {"gk:owner"}
+
+
+def test_reclassify_is_a_dry_run_until_applied_and_never_overwrites_a_set_one(gh, capsys):
+    gh.issue(REPO, 7, "Open the settings page", labels=["gk:owner"])
+    file_step(capsys, "Run a script", "s:a", command="tool run")
+    owner(capsys, "file", "--repo", REPO, "--title", "Kept as said", "--as", "s:a", "--where", "phone",
+          "--command", "tool run")
+    rc, out, _ = owner(capsys, "reclassify", "--repo", REPO, "--json")
+    plan = json.loads(out)
+    assert rc == 0 and plan["applied"] is False
+    assert {x["ref"]: x["where"] for x in plan["items"]} == {REPO + "#7": "phone", REPO + "#8": "pc"}
+    assert "gk:where-phone" not in gh.labels_of(REPO, 7)
+    rc, out, _ = owner(capsys, "reclassify", "--repo", REPO, "--apply", "--json")
+    assert json.loads(out)["applied"] is True
+    assert "gk:where-phone" in gh.labels_of(REPO, 7) and "gk:where-pc" in gh.labels_of(REPO, 8)
+    rows = json.loads(owner(capsys, "list", "--repo", REPO, "--json")[1])["items"]
+    assert all(r["where_set"] for r in rows)
+    assert where_row(rows, REPO + "#9")["where"] == "phone"                     # still as said, not re-guessed
+
+
+def test_list_text_groups_phone_first_then_computer_with_counts(gh, capsys):
+    file_step(capsys, "Run a script", "s:a", command="tool run")
+    file_step(capsys, "Open a link", "s:a", command="https://example.org/page")
+    out = owner(capsys, "list", "--repo", REPO)[1]
+    assert out.index("on the phone (1)") < out.index("at the computer (1)")
+    assert out.index("Open a link") < out.index("at the computer (1)") < out.index("Run a script")
+
+
+def test_the_queue_survives_the_cached_copy_with_where(gh, capsys, monkeypatch):
+    file_step(capsys, "Run a script", "s:a", command="tool run")
+    owner(capsys, "list", "--repo", REPO)                                       # a good read, kept
+
+    def refused(repo, state="open"):
+        raise OQC.W.GhError("rate limit")
+    monkeypatch.setattr(OQC, "owner_issues", refused)
+    rows = OQC.queue([REPO])
+    assert rows and rows[0]["where"] == "pc"
+
+
+def test_client_text_groups_by_where_and_treats_a_missing_field_as_pc():
+    items = [{"ref": "o/r#1", "title": "Tap approve", "blocked": 1, "sessions": ["s"], "where": "phone"},
+             {"ref": "o/r#2", "title": "Run it", "blocked": 1, "sessions": ["s"], "where": "pc", "command": "x"},
+             {"ref": "o/r#3", "title": "Older core", "blocked": 1, "sessions": ["s"]}]
+    assert Q.where_of(items[2]) == "pc"
+    lines = Q.text_lines(items)
+    text = "\n".join(lines)
+    assert "1 on the phone, 2 at the computer" in lines[0]
+    assert text.index("on the phone (1)") < text.index("Tap approve") < text.index("at the computer (2)")
+    assert text.index("at the computer (2)") < text.index("Run it") < text.index("Older core")
+    assert Q.counts(items) == {"phone": 1, "pc": 2}
+
+
+def test_board_page_marks_where_on_each_card():
+    items = [{"ref": "o/r#1", "title": "Tap approve", "blocked": 1, "sessions": ["s"], "where": "phone", "url": ""}]
+    assert "on the phone" in B._owner_cards(items, False, {})

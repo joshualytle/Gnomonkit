@@ -235,6 +235,8 @@ class Live:
               "mem_cli": cfg_kw.pop("mem_cli", ""), "mem_index": cfg_kw.pop("mem_index", ""),
               "trust_reader": cfg_kw.pop("trust_reader", lambda: None)}       # never the real core or home
         cfg_kw.setdefault("work_file", tmp / "work-items.json")      # never the real home's summary
+        cfg_kw.setdefault("orchlog_dir", tmp / "orchlog")             # nor its work logs
+        cfg_kw.setdefault("accomplished_file", tmp / "accomplished.json")
         cfg = server.Config(port=0, data_dir=tmp, **cfg_kw)
         self.srv = server.make_server(cfg, **kw)
         self.port = self.srv.server_address[1]
@@ -395,7 +397,11 @@ def test_work_view_shows_states_and_links_but_never_bodies():
     assert first["idle_s"] == 3600 and first["age_s"] == 5 * 86400 and first["stale"] is False
     assert old["stale"] is True                                                   # 30 h idle against 24 h
     assert first["title"] == XSS and first["claimed_by"] == "demo:session-a" and first["machine"] == "lab-box"
-    assert v["counts"] == {"active": 2, "blocked": 1, "review": 0, "open": 1, "stale": 1}
+    assert v["counts"] == {"active": 2, "blocked": 1, "review": 0, "open": 1, "stale": 1, "needs_you": 0, "stuck": 2,
+                           "done": 0}
+    # The ball: a claimed item is a session's, the rest nobody's; stuck is a stale claim or blocked with nobody on it.
+    assert [(r["number"], r["ball"], r["stuck"]) for r in v["items"]] == [
+        (3, "session", False), (4, "session", True), (5, "nobody", True), (8, "nobody", False)]
     raw = view.dumps(v).decode("utf-8")
     assert WORK_BODY not in raw and "javascript" not in raw and "<" not in raw
     hidden = view.work_view(work_summary(now), hide_titles=True, now=now)
@@ -427,6 +433,127 @@ def test_work_route(tmp_path):
         assert lv.req("GET", "/api/work")[0] == 401
         st, _, body = lv.req("GET", "/api/work", {server.TOKEN_HEADER: tok})
         assert st == 200 and b"Old claim" not in body and b"session-a" not in body
+    finally:
+        lv.close()
+
+
+def test_the_task_list_knows_owner_steps_and_what_closed_recently():
+    now = 1_800_000_000
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))      # noqa: E731
+    data = {"repos": {WORK_REPO: {"items": [
+        {"number": 11, "title": "Approve the demo layout", "state": "blocked", "owner": True, "created": iso(now - 86400)},
+        {"number": 12, "title": "Build the demo", "state": "active", "claimed_by": "demo:sub-x", "last_activity": now - 60}],
+        "closed": [{"number": 9, "title": "Shipped thing", "closed_at": iso(now - 2 * 86400), "owner": False},
+                   {"number": 10, "title": "Answered step", "closed_at": iso(now - 3600), "owner": True},
+                   {"number": 2, "title": "Long ago", "closed_at": iso(now - 30 * 86400)},
+                   {"number": "x", "title": "bad", "closed_at": iso(now)}]}}}
+    v = view.work_view(data, now=now)
+    by = {r["number"]: r for r in v["items"]}
+    assert (by[11]["ball"], by[11]["needs_you"], by[11]["stuck"]) == ("you", True, False)   # blocked on you, not stuck
+    assert by[12]["ball"] == "session"
+    assert [(d["number"], d["needs_you"]) for d in v["done"]] == [(10, True), (9, False)]     # newest first, 7 days
+    assert v["done"][0]["url"] == "https://github.com/%s/issues/10" % WORK_REPO and v["counts"]["done"] == 2
+    assert v["counts"]["needs_you"] == 1
+    hidden = view.work_view(data, hide_titles=True, now=now)
+    assert "Shipped thing" not in view.dumps(hidden).decode("utf-8") and hidden["done"][0]["number"] == 10
+
+
+def _orch_events(folder, project, events):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (project + ".jsonl")).write_text("".join(json.dumps(e) + "\n" for e in events) + "not json\n",
+                                               encoding="utf-8")
+
+
+def test_the_work_log_view_serves_open_lines_only(tmp_path):
+    now = 1_800_000_000
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t))      # noqa: E731
+    _orch_events(tmp_path, "demo-orchestrator", [
+        {"event": "add", "id": "O-1", "at": iso(now - 7200), "what": "Relay the result", "ball": "me",
+         "check": iso(now - 60), "link": WORK_REPO + "#4"},
+        {"event": "add", "id": "O-2", "at": iso(now - 3600), "what": XSS, "check": iso(now + 3600),
+         "link": "javascript:alert(1)"},
+        {"event": "add", "id": "O-3", "at": iso(now - 3600), "what": "Closed thread", "check": iso(now - 10)},
+        {"event": "close", "id": "O-3", "at": iso(now), "proof": "done"},
+        {"event": "note", "id": "O-2", "at": iso(now), "next": "ask again"},
+        {"event": "add", "id": "bad", "what": "no id"}])
+    _orch_events(tmp_path, "..", [{"event": "add", "id": "O-1", "what": "escape"}])
+    v = view.orchlog_view(tmp_path, now=now)
+    assert [(r["id"], r["overdue"]) for r in v["lines"]] == [("O-1", True), ("O-2", False)]
+    assert v["counts"] == {"open": 2, "overdue": 1}
+    first, second = v["lines"]
+    assert first["project"] == "demo-orchestrator" and first["url"] == "https://github.com/%s/issues/4" % WORK_REPO
+    assert not {"link", "url", "ref"} & set(second) and second["next"] == "ask again"   # only refs are served
+    raw = view.dumps(v).decode("utf-8")
+    assert "Closed thread" not in raw and "escape" not in raw and "<" not in raw
+    hidden = view.orchlog_view(tmp_path, hide_titles=True, now=now)
+    assert all(not {"what", "ball", "next", "link", "url"} & set(r) for r in hidden["lines"])
+    assert view.orchlog_view(tmp_path / "missing", now=now) == {"lines": [], "counts": {"open": 0, "overdue": 0}}
+
+
+def test_only_a_whole_work_item_reference_becomes_a_link(tmp_path):
+    now = 1_800_000_000
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t))      # noqa: E731
+    links = {"O-1": WORK_REPO + "#4", "O-2": "https://github.com/%s/issues/5" % WORK_REPO,
+             "O-3": "my/path/f#3", "O-4": "see " + WORK_REPO + "#6", "O-5": "https://example.invalid/a/b#7"}
+    _orch_events(tmp_path, "demo-orchestrator",
+                 [{"event": "add", "id": i, "at": iso(now - 60), "what": "x", "check": iso(now + 60), "link": l}
+                  for i, l in links.items()] + [{"event": "add", "id": "O-6", "what": "deep"}])
+    (tmp_path / "demo-orchestrator.jsonl").open("a", encoding="utf-8").write("[" * 100000 + "\n")
+    rows = {r["id"]: r for r in view.orchlog_view(tmp_path, now=now)["lines"]}
+    assert rows["O-1"]["url"] == "https://github.com/%s/issues/4" % WORK_REPO
+    assert rows["O-2"]["ref"] == WORK_REPO + "#5"
+    assert all(not {"ref", "url"} & set(rows[i]) for i in ("O-3", "O-4", "O-5"))
+
+
+def test_the_work_route_carries_the_log(tmp_path):
+    lv = Live(tmp_path)
+    try:
+        assert json.loads(lv.req("GET", "/api/work")[2])["log"]["lines"] == []
+        _orch_events(tmp_path / "orchlog", "demo-orchestrator", [
+            {"event": "add", "id": "O-1", "at": "2030-01-01T00:00:00+00:00", "what": "A thread", "check": "2030-01-01T01:00:00+00:00"}])
+        v = json.loads(lv.req("GET", "/api/work")[2])
+        assert [r["id"] for r in v["log"]["lines"]] == ["O-1"]
+        page = lv.req("GET", "/")[2]
+        assert b"orchLogPanel" in page and b"Needs you" in page and b"Done recently" in page
+    finally:
+        lv.close()
+
+
+ACC = {"version": 1, "generated_at": "2030-03-05T10:00:00+00:00", "days": [
+    {"date": "2030-03-05", "major": 2, "routine": 3, "projects": [
+        {"project": "demo-app", "routine": 3, "major": [
+            {"at": "2030-03-05T09:10:00+00:00", "text": "The demo exports PDFs", "ref": WORK_REPO + "#7", "kind": "task",
+             "prs": [{"number": 31}, {"number": "x"}]},
+            {"at": "2030-03-05T08:00:00+00:00", "text": XSS, "ref": "javascript:alert(1)#2", "kind": "weird"}]},
+        {"project": "/".join(["C:", "Us" + "ers", "someone", "private", "demo-site"]), "routine": 0, "major": []}]},
+    {"date": "not a date", "projects": []}]}
+
+
+def test_the_accomplished_view_whitelists_and_rebuilds_links():
+    v = view.accomplished_view(ACC)
+    assert [d["date"] for d in v["days"]] == ["2030-03-05"]
+    p = v["days"][0]["projects"]
+    assert [x["project"] for x in p] == ["demo-app"]                  # an empty project is dropped
+    first, second = p[0]["major"]
+    assert first["url"] == "https://github.com/%s/issues/7" % WORK_REPO
+    assert first["prs"] == [{"number": 31, "url": "https://github.com/%s/pull/31" % WORK_REPO}]
+    assert second["kind"] == "task" and "url" not in second and "ref" not in second
+    raw = view.dumps(v).decode("utf-8")
+    assert "javascript" not in raw and "<" not in raw and "private" not in raw
+    hidden = view.accomplished_view(ACC, hide_titles=True)
+    assert "The demo exports PDFs" not in view.dumps(hidden).decode("utf-8") and hidden["days"][0]["major"] == 2
+    for junk in (None, [], {"days": "x"}, {"days": [None, {"date": 5}]}):
+        assert view.accomplished_view(junk)["days"] == []
+
+
+def test_the_work_route_carries_what_was_accomplished(tmp_path):
+    lv = Live(tmp_path)
+    try:
+        assert json.loads(lv.req("GET", "/api/work")[2])["accomplished"]["days"] == []
+        (tmp_path / "accomplished.json").write_text(json.dumps(ACC), encoding="utf-8")
+        v = json.loads(lv.req("GET", "/api/work")[2])
+        assert v["accomplished"]["days"][0]["projects"][0]["major"][0]["text"] == "The demo exports PDFs"
+        assert b"accomplishedPanel" in lv.req("GET", "/")[2]
     finally:
         lv.close()
 
@@ -1703,3 +1830,11 @@ def test_cli_snapshot_and_refresh_snapshot(tmp_path, monkeypatch, capsys):
     page.write_text("mine", encoding="utf-8")
     assert cli.main(["refresh", "--collector", str(col), "--snapshot", str(page)]) == 1
     assert page.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_bad_byte_in_a_work_log_costs_one_line_not_the_project(tmp_path):
+    _orch_events(tmp_path, "demo-orchestrator", [{"event": "add", "id": "O-1", "what": "Kept", "check": "2030-01-01T00:00:00+00:00"}])
+    with open(tmp_path / "demo-orchestrator.jsonl", "ab") as fh:
+        fh.write(bytes([0xFF, 0xFE]) + b"{broken\n")
+    v = view.orchlog_view(tmp_path, now=1_800_000_000)
+    assert [r["id"] for r in v["lines"]] == ["O-1"]

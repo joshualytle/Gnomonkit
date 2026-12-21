@@ -52,7 +52,13 @@ transcripts ──> core effectiveness.py --json ──> <data dir>/metrics.json
   `gnomonkit work` writes each time it reads a repository: open items by state (active, blocked, in
   review, open), stale claims flagged, with last activity, age and a link to the issue. The portal
   never calls GitHub, so the tab is as fresh as the last work command; the note under it says when
-  each repository was read. On a server with no work file the tab says how to fill it.
+  each repository was read. On a server with no work file the tab says how to fill it. Each item
+  shows who has the ball (you, for an owner step labelled `gk:owner`; a session, for a claim; or
+  nobody), and filter chips narrow the list to **Needs you**, **In progress**, **Stuck** (a stale
+  claim, or blocked with nobody on it) and **Done recently** (closed in the last 7 days; core keeps
+  14 days of closed items in the same file). Above the list, the **orchestrator work log**
+  (core 1.73.0 or newer, `$GNOMONKIT_HOME/orchlog/`, [ORCH-LOG.md](ORCH-LOG.md)) shows every
+  project's open lines, those past their check first.
 - **Trust** (core 0.32.0 or newer, loopback mode only), from core's `gnomonkit trust status --json`:
   every `[[trust]]` root with its
   level, the repositories under each root with what they resolve to (trusted; pending, which
@@ -156,7 +162,10 @@ descriptions, correction samples, working directories and the digest wrapper's n
 `/api/work` serves each work item's repository, number, state, ages and stale flag, a link rebuilt
 from the repository and number (never a URL read from the file), and its title and claim unless
 `hide_titles` is set. Issue bodies and comments are not in the summary file, so they cannot reach
-the network in any access mode. A `metrics.json` or `state.json` that is malformed, of the wrong
+the network in any access mode. Its `log` part serves the work log's open lines: id, the project's
+folder name, ages and whether each is past its check, and, unless `hide_titles` is set, what it is,
+who has the ball, the next step and its work item (a link rebuilt from an `owner/name#N` reference;
+any other link text is not served). A `metrics.json` or `state.json` that is malformed, of the wrong
 shape, or holds NaN or infinity gives an empty view with a 200, never an error page.
 
 **Escaping.** Session titles and memory snippets come from transcripts, and work-item titles from

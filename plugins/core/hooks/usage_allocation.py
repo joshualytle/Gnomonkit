@@ -41,20 +41,33 @@ def _source(state: dict) -> str:
 def warn_text(alloc, st: dict, state: dict) -> str:
     import gk_usage as U
     return ("GNOMONKIT usage: %s has used %d%% of its weekly share (%s of %s, %g%% of the %s, week %s%s). "
-            "New prompts here stop at 100%% until the week ends (%s) or the user lifts it with `%s` in a "
-            "terminal." % (st["label"], int(st["fraction"] * 100), U.fmt(st["used"], alloc.unit),
-                           U.fmt(st["cap"], alloc.unit), st["share"], U.budget_text(alloc), state["week"],
-                           _source(state), U.ends_text(state), _gk("usage", "lift", st["folder"])))
+            "New prompts here stop at 100%% until the week ends (%s) or the owner lifts it: on the board's Usage "
+            "limits form, on the phone (the orchestrator session makes the same change on the owner's order)."
+            % (st["label"], int(st["fraction"] * 100), U.fmt(st["used"], alloc.unit),
+               U.fmt(st["cap"], alloc.unit), st["share"], U.budget_text(alloc), state["week"],
+               _source(state), U.ends_text(state)))
 
 
 def block_text(alloc, st: dict, state: dict) -> str:
     import gk_usage as U
     return ("GNOMONKIT usage: %s has used its weekly share: %s of %s (%g%% of the %s, week %s%s). New "
-            "prompts in this project are stopped until the week ends (%s). To go on anyway, run this yourself "
-            "in a terminal: `%s` (for this week), or change the share with `%s`."
+            "prompts in this project are stopped until the week ends (%s). To go on anyway, lift it for this "
+            "week or change the share on the board's Usage limits form, on the phone; the orchestrator session "
+            "makes the same change on the owner's quoted order (`%s --order \"<the owner's words>\"` for this "
+            "week, `%s ... --order ...` for the share), and any other session reports the order to it with "
+            "session-dispatch's `say`."
             % (st["label"], U.fmt(st["used"], alloc.unit), U.fmt(st["cap"], alloc.unit), st["share"],
                U.budget_text(alloc), state["week"], _source(state), U.ends_text(state),
-               _gk("usage", "lift", st["folder"]), _gk("usage", "allow", st["folder"], "<percent>")))
+               _gk("usage", "lift", st["folder"]), _gk("usage", "allow", st["folder"], "<percent>"))
+            + _footer())
+
+
+def _footer() -> str:
+    try:
+        import gk_blocks as B
+        return " " + B.footer("usage_allocation")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def decide(payload: dict, now: float | None = None):
@@ -76,6 +89,14 @@ def decide(payload: dict, now: float | None = None):
     week = state["week"]
     st = U.status(alloc, project, U.totals(state, alloc).get(project["folder"], 0.0), week)
     if st["state"] == "blocked":
+        # The orchestrator's own project is never stopped by its share, or the owner's order to lift or change
+        # a share could not reach the session that carries it out (the plan stop line is a separate check).
+        try:
+            orch = U.orchestrator_project()[0]
+        except Exception:  # noqa: BLE001 - no orchestrator readable: the block stands
+            orch = ""
+        if orch and U._same_project(cwd, orch):
+            return None
         return "block", block_text(alloc, st, state)
     if st["state"] == "warn":
         sid = str(payload.get("session_id") or "")
@@ -100,6 +121,11 @@ def main() -> int:
         return 0
     kind, text = verdict
     if kind == "block":
+        try:
+            import gk_blocks as B
+            B.record("usage_allocation", "share-used", payload.get("session_id"), "prompt")
+        except Exception:  # noqa: BLE001
+            pass
         print(text, file=sys.stderr)
         return 2
     print(json.dumps({"systemMessage": text,

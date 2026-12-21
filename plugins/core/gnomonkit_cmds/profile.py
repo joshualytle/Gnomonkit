@@ -10,8 +10,8 @@ layout and prints what changed. Comments are not kept; keys the schema doesn't k
 
 Most keys live in the personal profile (see `profile show` for where that is). Some go elsewhere:
 machine.shell (checked against the shells found here) and machine.kind (personal, work or unknown) to
-~/.gnomonkit/machine.toml, because one person can have both kinds of machine, and plan.label /
-plan.monthly_usd to the subscription schedule the effectiveness collector reads, as this month's entry.
+~/.gnomonkit/machine.toml, because one person can have both kinds of machine, and plan.* (label,
+monthly_usd, bill_day, api_credit_usd) to the plan status file (hooks/gk_planstatus.py, `gnomonkit plan`).
 This is the only way an agent should change these files: it never writes the TOML itself.
 """
 from __future__ import annotations
@@ -24,6 +24,28 @@ import sys
 import time
 
 from . import _common as C
+
+_HOOKS = os.path.join(C.core_dir(), "hooks")
+if _HOOKS not in sys.path:
+    sys.path.insert(0, _HOOKS)
+
+import gk_grants as G  # noqa: E402
+import gk_planstatus as PS  # noqa: E402
+
+
+_GUARDED = ("blocks.", "projects.root")
+
+
+def _guarded_refusal(keys, verb: str) -> None:
+    """Refuse a change to a guarded key unless the owner is the caller (the one owner path: a terminal or the board)."""
+    hit = [str(k).strip() for k in keys if str(k).strip().startswith(_GUARDED)]
+    if not hit or G.is_owner(G.who()):
+        return
+    if any(k.startswith("projects.root") for k in hit):
+        raise C.CommandError("refused: projects.root moves where sessions start, so only the owner changes it, and it has no board "
+                             "route yet. Tell the orchestrator or the owner through session-dispatch's `say`. Nothing was changed.")
+    raise C.CommandError("refused: the blocks.* keys switch checks off, so only the owner %s them: on the board's Switches "
+                         "section (a session asks the owner through session-dispatch's `say`). Nothing was changed." % verb)
 
 
 def register(sub) -> None:
@@ -67,23 +89,8 @@ def _machine_path() -> str:
     return os.path.join(C.gnomonkit_home(), "machine.toml")
 
 
-def _subscription_path() -> str:
-    raw = (os.environ.get("CLAUDE_PLUGIN_OPTION_SUBSCRIPTION_FILE") or os.environ.get("GNOMONKIT_SUBSCRIPTION_FILE")
-           or "").strip()
-    return os.path.expanduser(raw) if raw else os.path.join(C.gnomonkit_home(), "subscription.json")
-
-
-def _read_subscription(path: str) -> list:
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except OSError:
-        return []
-    except ValueError:
-        raise C.CommandError("can't read %s (not JSON). Fix or move it first; nothing was written." % path) from None
-    if not isinstance(data, list):
-        raise C.CommandError("%s is not a JSON list. Fix or move it first; nothing was written." % path)
-    return data
+# plan.* keys -> the plan status file's user fields
+PLAN_FIELDS = {"label": "name", "monthly_usd": "monthly_usd", "bill_day": "bill_day", "api_credit_usd": "credit_usd"}
 
 
 def _session_profile():
@@ -129,19 +136,19 @@ def collect(path: str, data: dict | None) -> list:
     """[{key, value, source, default, choices, group}] with the precedence the hooks use."""
     rows = []
     machine = C.read_toml(_machine_path()) or {}
-    try:
-        plans = sorted((r for r in _read_subscription(_subscription_path()) if isinstance(r, dict)),
-                       key=lambda r: str(r.get("from") or ""))
-    except C.CommandError:
-        plans = []
+    plan = PS.read()
     for s in C.SCHEMA:
         value, source = None, "default"
         if s.store == "machine":
             value = machine.get(s.name)
             source = "machine profile" if value else "not set"
-        elif s.store == "subscription":
-            value = plans[-1].get("plan" if s.name == "label" else "monthly_usd") if plans else None
-            source = "subscription file (from %s)" % plans[-1].get("from") if plans else "not set"
+        elif s.store == "plan":
+            value = PS.user_value(plan, PLAN_FIELDS[s.name])
+            source = ("plan status file" if plan.get("written_at") else "subscription file (imported on the first "
+                      "write)") if value is not None else "not set"
+            ov = (plan.get("plan") or {}).get("overridden")
+            if value is not None and isinstance(ov, dict) and PLAN_FIELDS[s.name] in ("name", "monthly_usd"):
+                source += "; overridden by the plan Claude Code reports (%s)" % plan["plan"].get("name")
         else:
             if s.option:
                 for name in ("CLAUDE_PLUGIN_OPTION_" + s.option, "GNOMONKIT_" + s.option):
@@ -186,7 +193,7 @@ def cmd_show(args) -> int:
     problems = C.validate_profile(data) if data is not None else []
     if args.json:
         print(json.dumps({"personal": {"path": path, "source": source, "exists": exists, "error": error},
-                          "machine": _machine_path(), "subscription": _subscription_path(),
+                          "machine": _machine_path(), "plan_status": PS.path(),
                           "settings": rows, "unknown_keys": _unknown(data), "problems": problems},
                          indent=1, default=str))
         return 0
@@ -197,7 +204,7 @@ def cmd_show(args) -> int:
     print("  Written by `gnomonkit profile set`, which doesn't keep comments: the previous version is kept as "
           "%s.bak." % os.path.basename(path))
     print("Machine profile:  %s" % _machine_path())
-    print("Subscription:     %s" % _subscription_path())
+    print("Plan status:      %s" % PS.path())
     width = max(len(r["key"]) for r in rows) + 1
     swidth = max(len(r["source"]) for r in rows) + 1
     print("\n  %-*s %-28s %-*s %s" % (width, "key", "value", swidth, "from", "choices"))
@@ -249,6 +256,7 @@ def cmd_set(args) -> int:
     path, _source = _target(args)
     errors, personal, plan, machine = [], {}, {}, {}
     sp = None
+    _guarded_refusal([str(p).split("=", 1)[0] for p in args.pairs], "set")
     for pair in args.pairs:
         if "=" not in pair:
             errors.append("%r: write KEY=VALUE" % pair)
@@ -263,24 +271,16 @@ def cmd_set(args) -> int:
             if s.store == "machine":
                 sp = sp or _session_profile()
                 machine[s.name] = C.coerce(s, raw, choices=None if s.choices else sp.detect_shells(sp.detect_os()))
-            elif s.store == "subscription":
-                plan[s.name] = C.coerce(s, raw)
+            elif s.store == "plan":
+                v = C.coerce(s, raw)
+                if s.name == "bill_day" and not 1 <= v <= 31:
+                    raise ValueError("plan.bill_day must be a whole number from 1 to 31")
+                plan[PLAN_FIELDS[s.name]] = v
             else:
                 personal[key] = C.coerce(s, raw)
         except ValueError as e:
             errors.append(str(e))
     current = _load_strict(path) if personal else {}
-    sub_path, schedule = _subscription_path(), []
-    if plan:
-        schedule = _read_subscription(sub_path)
-        last = sorted((r for r in schedule if isinstance(r, dict)), key=lambda r: str(r.get("from") or ""))
-        last = last[-1] if last else {}
-        plan.setdefault("label", last.get("plan"))
-        plan.setdefault("monthly_usd", last.get("monthly_usd"))
-        if plan["monthly_usd"] is None:
-            errors.append("plan.monthly_usd is needed with plan.label (there is no earlier entry to take it from)")
-        if not plan["label"]:
-            plan["label"] = ""
     if errors:
         raise C.CommandError("\n  ".join(["nothing was written:"] + errors))
 
@@ -296,13 +296,15 @@ def cmd_set(args) -> int:
             backup = _write_personal(path, current, new)
             print("saved %s%s" % (path, " (previous version: %s)" % backup if backup else ""))
     if plan:
-        month = time.strftime("%Y-%m")
-        entry = {"from": month, "plan": plan["label"], "monthly_usd": plan["monthly_usd"]}
-        schedule = [r for r in schedule if not (isinstance(r, dict) and r.get("from") == month)] + [entry]
-        schedule.sort(key=lambda r: str(r.get("from") or "") if isinstance(r, dict) else "")
-        C.atomic_write(sub_path, json.dumps(schedule, indent=1) + "\n")
-        changes.append("plan from %s: %s, %s USD a month" % (month, plan["label"] or "(no name)", plan["monthly_usd"]))
-        print("saved %s" % sub_path)
+        try:
+            res = PS.set_user(**plan)
+        except PS.NewerFormat as e:
+            raise C.CommandError(str(e)) from None
+        changes += ["plan.%s: %s" % (k, v) for k, v in sorted(plan.items())]
+        if res.get("finding"):
+            changes.append("plan changed from %s to %s (queued for you in the owner queue)" % (
+                res["finding"]["from"], res["finding"]["to"]))
+        print("saved %s" % PS.path())
     if machine:
         rc = sp.write_machine(machine.get("shell"), kind=machine.get("kind"))
         if rc:
@@ -317,14 +319,16 @@ def cmd_set(args) -> int:
 
 def cmd_unset(args) -> int:
     path, _source = _target(args)
+    _guarded_refusal(args.keys, "change")
     errors = []
     for key in args.keys:
         s = C.SCHEMA_BY_KEY.get(key)
         if s is None:
             errors.append(_unknown_key(key))
         elif s.store != "personal":
-            errors.append("%s is not kept in the personal profile; edit %s instead" % (
-                key, _machine_path() if s.store == "machine" else _subscription_path()))
+            errors.append("%s is not kept in the personal profile; %s" % (
+                key, "edit %s instead" % _machine_path() if s.store == "machine"
+                else "clear it with `gnomonkit plan set` and an empty value (it lives in %s)" % PS.path()))
     if errors:
         raise C.CommandError("\n  ".join(["nothing was written:"] + errors))
     current = _load_strict(path)

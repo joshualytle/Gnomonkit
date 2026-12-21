@@ -40,6 +40,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
+def game_hold() -> "tuple[bool, str]":
+    """(skip, line): game mode is on, per core's state file (ram/game-state.json under GNOMONKIT_HOME), so the
+    summary must not load a model on the GPU (#787). `game.local_models` is skip (default) or cpu
+    (GNOMONKIT_GAME_LOCAL_MODELS); in cpu the request carries num_gpu 0 instead. This plugin cannot import core's
+    gk_localgate (plugins stand alone), so it reads the same record the same way; no readable, fresh record means
+    the pass goes ahead."""
+    import time
+    if (os.environ.get("GNOMONKIT_LOCAL_GATE") or "").strip().lower() in ("off", "0", "false", "no"):
+        return False, ""
+    base = os.environ.get("GNOMONKIT_HOME") or os.path.join(os.path.expanduser("~"), ".gnomonkit")
+    try:
+        with open(os.path.join(base, "ram", "game-state.json"), encoding="utf-8-sig") as fh:
+            rec = json.load(fh)
+        fresh = time.time() - float(rec.get("time")) <= 15 * 60
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False, ""
+    if not (isinstance(rec, dict) and fresh and rec.get("on") and not rec.get("error")):
+        return False, ""
+    cpu = (os.environ.get("GNOMONKIT_GAME_LOCAL_MODELS") or "").strip().lower() == "cpu"
+    return (not cpu), ("game mode is on (%s): the release summary stays off this machine's GPU; %s"
+                       % (rec.get("source") or "play", "it runs on the CPU only" if cpu else "it is skipped until play ends"))
+
+
+def _on_gpu_hold_cpu() -> bool:
+    skip, line = game_hold()
+    return bool(line) and not skip
+
+
 def _opt(name: str) -> str:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_" + name.upper()) or os.environ.get("GNOMONKIT_" + name.upper())
             or "").strip()
@@ -70,6 +98,9 @@ class Local:
         why = self.unavailable()
         if why:
             return {"status": "did not run: " + why}
+        skip, line = game_hold()
+        if skip:
+            return {"status": "did not run: " + line}
         clean, _ = scrub.scrub(diff_text)
         cut = len(clean) > self.max_chars
         clean = clean[:self.max_chars]
@@ -89,7 +120,8 @@ class Local:
             "List a sign only for NEW code doing something UNEXPECTED for what this package is for.\n\n"
             "<%s>\n%s\n</%s>\n") % (tag, tag, subject.replace("\n", " ")[:120], tag, clean, tag)
         body = json.dumps({"model": self.model, "prompt": prompt, "stream": False, "format": "json",
-                           "options": {"temperature": 0, "num_predict": 350}}).encode()
+                           "options": dict({"temperature": 0, "num_predict": 350},
+                                           **({"num_gpu": 0} if _on_gpu_hold_cpu() else {}))}).encode()
         req = urllib.request.Request(self.url + "/api/generate", data=body,
                                      headers={"Content-Type": "application/json"})
         try:

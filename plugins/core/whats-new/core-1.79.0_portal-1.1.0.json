@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.79.0",
+    "portal": "1.1.0"
+   },
+   "date": "2026-12-06",
+   "note": "The portal's Work tab now works as a task list: who has the ball on each item, filters for what needs you, what is in progress, stuck or recently done, and the orchestrator's open work-log lines."
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.78.0",
+    "interjector": "1.78.0"
+   },
+   "date": "2026-12-06",
+   "note": "The orchestrating session now keeps its own work log of everything it owes, and the tick, handoffs and turn-end reminders point it at lines that are past due."
+  }
+ ]
+}

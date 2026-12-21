@@ -107,5 +107,6 @@ def test_the_guards_still_refuse_a_shell_that_is_not_a_terminal(tmp_path):
     for args in (["grants", "add", "--from", "/a", "--to", "/b", "--actions", "spawn"], ["setup", "security"]):
         r = subprocess.run([sys.executable, os.path.join(CORE, "gnomonkit.py")] + args, env=env, text=True,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-        assert r.returncode == 2 and "terminal" in (r.stderr + r.stdout)
+        # The grants name their board route; `setup security` (the wizard) stays at a terminal.
+        assert r.returncode == 2 and ("on the board" if args[0] == "grants" else "terminal") in (r.stderr + r.stdout)
     assert not (tmp_path / "gk" / "grants.toml").exists()

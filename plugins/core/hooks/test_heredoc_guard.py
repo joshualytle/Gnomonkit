@@ -9,6 +9,10 @@ import json
 import os
 import subprocess
 import sys
+# A test's refusals are not real blocks: keep them out of the owner's guard-blocks.jsonl (only pytest's conftest
+# redirected it, so running this script on its own logged every case as a real block).
+os.environ["GNOMONKIT_BLOCK_LOG"] = "off"
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "heredoc_guard.py")
@@ -78,6 +82,17 @@ for name, want, cmd in CASES:
     print(f"  {'ok ' if ok else 'XX '} want {want} got {rc}  {name}")
     if not ok and msg:
         print(f"       {msg}")
+# The refusal must teach the way out on the first block: the route comes first, and a quoted
+# delimiter is named as blocked too, so a session does not retry with another heredoc form.
+p = subprocess.run([sys.executable, GUARD], capture_output=True, text=True,
+                   input=json.dumps({"tool_name": "Bash", "tool_input": {
+                       "command": "python - <<'PY'\nprint('a\\tb')\nPY\n"}}))
+msg = p.stderr
+route, why = msg.find("Write tool"), msg.find("Why:")
+ok = p.returncode == 2 and -1 < route < why and "<<'PY'" in msg and "do not retry" in msg
+fails += 0 if ok else 1
+print(f"  {'ok ' if ok else 'XX '} the refusal leads with the Write route and rules out a quoted delimiter")
+CASES.append(("refusal text", 2, None))  # counted in the total below
 times = bounded_runtime()
 slow = max(times)
 ok = slow < 0.5

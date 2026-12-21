@@ -3,7 +3,7 @@
 The texts an agent reads at that moment (the session-dispatch and session-close skills, the
 token-efficiency skill and its rules reference) must say: hand off yourself with
 `handoff ... --retire <your own id>`, never ask the user to compact or to start or open a session, and
-the one exception (a primary whose running subs report to its name may carry on into compaction).
+that running subs are no reason to wait (the handoff moves them to the new session).
 The hook's own text is covered in plugins/core/hooks/test_context_watch.py.
 """
 import os
@@ -54,10 +54,10 @@ def test_each_text_says_hand_off_yourself_with_retire_and_never_ask(name):
 
 
 @pytest.mark.parametrize("name", sorted(TEXTS))
-def test_each_text_writes_down_the_one_exception(name):
+def test_each_text_says_running_subs_are_no_reason_to_wait(name):
     flat = re.sub(r"\s+", " ", _read(TEXTS[name]))
-    assert "primary whose running subs report to its name" in flat
-    assert "compaction" in flat
+    assert re.search(r"subs are no reason to wait", flat, re.I)
+    assert "subs report to its name" not in flat
 
 
 @pytest.mark.parametrize("bad", [

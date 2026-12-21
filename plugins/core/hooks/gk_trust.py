@@ -6,7 +6,8 @@ it), under the same guard and the same terminal rule as the grants:
     [[trust]]
     root = "<projects folder>"
     level = "trusted"           # trusted | per-project | never
-    auto = true                 # trust new repositories found directly under it at session start
+    auto = true                 # trust new repositories under it at session start and when dispatch starts one
+    auto_depth = 1              # how many plain folders down `auto` looks (2: <root>/<group>/<repo>)
     owners = ["<your GitHub account>", "<your organisation>"]   # host/name for an account on another host
     local_only = false          # also trust repositories with no remote
 
@@ -42,10 +43,12 @@ import time
 import gk_grants as G
 
 LEVELS = ("trusted", "per-project", "never")
-TRUST_KEYS = ("root", "level", "auto", "owners", "local_only")
+TRUST_KEYS = ("root", "level", "auto", "auto_depth", "owners", "local_only")
 TRUST_KEY = "hasTrustDialogAccepted"
 GITHUB = "github.com"
 HOST_ALIASES = {"www.github.com": GITHUB, "ssh.github.com": GITHUB}
+SYNC_DEPTH = 3             # `trust status` and `trust sync` look this deep through plain folders by default
+MAX_DEPTH = 6              # the deepest --depth they take
 SCAN_MAX = 5000            # folders looked at per root, at most: a scan never walks a whole disk
 SKIP_DIRS = {"node_modules", "__pycache__"}
 _OWNER = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9.-]*/)?[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -66,11 +69,12 @@ def trust_home() -> str:
 
 # ---- the levels --------------------------------------------------------------------------------
 class TrustRoot:
-    __slots__ = ("index", "source", "root", "key", "level", "auto", "owners", "local_only")
+    __slots__ = ("index", "source", "root", "key", "level", "auto", "owners", "local_only", "auto_depth")
 
-    def __init__(self, index, source, root, level, auto, owners, local_only):
+    def __init__(self, index, source, root, level, auto, owners, local_only, auto_depth=1):
         self.index, self.source, self.root, self.key = index, source, G.resolve(root), G.norm(root)
         self.level, self.auto, self.owners, self.local_only = level, auto, list(owners), local_only
+        self.auto_depth = auto_depth
 
     def covers(self, path) -> bool:
         """`path` is this root or anything under it."""
@@ -83,12 +87,14 @@ class TrustRoot:
     def describe(self) -> str:
         if self.level != "trusted":
             return "level %s" % self.level
-        bits = ["level trusted", "auto %s" % ("on" if self.auto else "off"),
+        auto = ("on, %d folders down" % self.auto_depth if self.auto_depth > 1 else "on") if self.auto else "off"
+        bits = ["level trusted", "auto %s" % auto,
                 "owners: %s" % (", ".join(self.owners) or "none"), "local_only %s" % ("on" if self.local_only else "off")]
         return "; ".join(bits)
 
     def fingerprint(self) -> str:
-        return json.dumps([self.key, self.level, self.auto, sorted(o.lower() for o in self.owners), self.local_only])
+        return json.dumps([self.key, self.level, self.auto, sorted(o.lower() for o in self.owners), self.local_only,
+                           self.auto_depth])
 
 
 class Levels:
@@ -147,6 +153,9 @@ def check_trust(data) -> tuple:
         for key in ("auto", "local_only"):
             if key in t and not isinstance(t[key], bool):
                 problems.append("trust %d: %s must be true or false" % (n, key))
+        depth = t.get("auto_depth", 1)
+        if type(depth) is not int or not 1 <= depth <= MAX_DEPTH:
+            problems.append("trust %d: auto_depth must be a whole number from 1 to %d" % (n, MAX_DEPTH))
         owners = t.get("owners", [])
         if not isinstance(owners, list) or not all(isinstance(o, str) for o in owners):
             problems.append("trust %d: owners must be a list of account names" % n)
@@ -162,7 +171,7 @@ def check_trust(data) -> tuple:
             seen.setdefault(key, n)
         if len(problems) == before:
             roots.append(TrustRoot(n, t, root, level, bool(t.get("auto", False)), [o.strip() for o in owners],
-                                   bool(t.get("local_only", False))))
+                                   bool(t.get("local_only", False)), depth))
     if problems:
         return "malformed", problems, []
     return "ok", [], roots
@@ -417,12 +426,45 @@ def qualifies(repo, root: TrustRoot) -> tuple:
     return True, "origin's owner %s is listed" % _owner_text(host, owner)
 
 
+def sync_reach(repo, root) -> int | None:
+    """What `gnomonkit trust sync` needs to reach `repo` under the trusted root `root` (both resolved): 0
+    when the default scan finds it (at most SYNC_DEPTH plain folders down), N when only `--depth N` does (a
+    repository nested in another, or deeper than the default), None when no scan does (deeper than
+    MAX_DEPTH, under a hidden or skipped folder, or not under `root` at all)."""
+    base = cli_key(root).rstrip("/")
+    full = cli_key(repo)
+    if not key_norm(full).startswith(key_norm(base) + "/"):
+        return None
+    parts = full[len(base) + 1:].split("/")
+    n = len(parts)
+    if n > MAX_DEPTH or any(x.startswith(".") or x in SKIP_DIRS for x in parts[1:]):
+        return None
+    inside = any(is_repo(base + "/" + "/".join(parts[:i])) for i in range(1, n))
+    return 0 if n <= SYNC_DEPTH and not inside else n
+
+
+def auto_reach(repo, root) -> bool:
+    """Whether `auto` reaches `repo` under the TrustRoot `root` (both resolved): at most root.auto_depth
+    folders down, through plain folders only (none hidden or skipped below the first level, no repository
+    in between), as the session-start scan looks (find_repos with nested off)."""
+    base = cli_key(root.root).rstrip("/")
+    full = cli_key(repo)
+    if not key_norm(full).startswith(key_norm(base) + "/"):
+        return False
+    parts = full[len(base) + 1:].split("/")
+    n = len(parts)
+    if n > max(1, int(root.auto_depth)) or any(x.startswith(".") or x in SKIP_DIRS for x in parts[1:]):
+        return False
+    return not any(is_repo(base + "/" + "/".join(parts[:i])) for i in range(1, n))
+
+
 # ---- scanning ----------------------------------------------------------------------------------
-def find_repos(root, depth: int = 1, deadline: float | None = None) -> tuple:
+def find_repos(root, depth: int = 1, deadline: float | None = None, nested: bool = True) -> tuple:
     """([repository roots], complete) under `root`, from one level down to `depth` levels. A repository's
-    own folders are not entered at depth 1; deeper scans look inside repositories too, since each nested
-    repository is its own entry. Links that lead outside the root are skipped. `complete` is False when the
-    deadline or SCAN_MAX cut the scan short."""
+    own folders are not entered at depth 1; deeper scans look inside repositories too when `nested` (each
+    nested repository is its own entry), and otherwise only through plain folders, as for <root>/group/repo.
+    Links that lead outside the root are skipped. `complete` is False when the deadline or SCAN_MAX cut the
+    scan short."""
     base = G.resolve(root)
     nbase = G.norm(base)
     out: list = []
@@ -458,6 +500,8 @@ def find_repos(root, depth: int = 1, deadline: float | None = None) -> tuple:
                     found = real_folder.rstrip("/") + "/" + e.name
                 if is_repo(e.path):
                     out.append(found)
+                    if not nested:
+                        continue
                 nxt.append((e.path, found))
         level = nxt
     return out, True
@@ -570,37 +614,95 @@ def entry_keys(projects: dict, folder, index: dict | None = None, resolved: bool
     return out
 
 
+def cli_key(p) -> str:
+    """The key Claude Code looks a folder up by: the path as given (callers pass the real path, as the CLI
+    resolves it), forward slashes on Windows, no trailing slash. Not case-folded: the CLI looks the key up
+    letter for letter, so `c:/x` and `C:/x` are different entries to it."""
+    p = str(p)
+    if os.name == "nt":
+        p = p.replace("\\", "/")
+    if len(p) > 1 and p.endswith("/") and not re.match(r"^[A-Za-z]:/$", p):
+        p = p.rstrip("/")
+    return p
+
+
+def _cli_forms(folder, resolved: bool = False) -> list:
+    if resolved:
+        return [cli_key(folder)]
+    out = [cli_key(G.resolve(folder))]
+    given = cli_key(os.path.abspath(str(folder)))
+    return out if given in out else out + [given]
+
+
+def _accepted(projects: dict, key: str) -> bool:
+    e = (projects or {}).get(key)
+    return isinstance(e, dict) and e.get(TRUST_KEY) is True
+
+
 def is_trusted(projects: dict, folder, index: dict | None = None, resolved: bool = False) -> bool:
-    """`folder`'s own entry says the trust prompt was accepted. Exact: a trusted parent does not count."""
-    return any(isinstance(projects.get(k), dict) and projects[k].get(TRUST_KEY) is True
-               for k in entry_keys(projects, folder, index, resolved))
+    """`folder`'s own entry says the trust prompt was accepted, under the key Claude Code looks up (cli_key:
+    the real path, letter for letter). An entry spelled another way (another case, backslashes, a trailing
+    slash) does not count, because the CLI does not find it; spelled_elsewhere names those. Exact: a trusted
+    parent does not count either. `index` is accepted for older callers and not needed."""
+    return any(_accepted(projects, k) for k in _cli_forms(folder, resolved))
+
+
+def spelled_elsewhere(projects: dict, folder, index: dict | None = None, resolved: bool = False) -> list:
+    """Keys that name `folder` and say trusted, but spelled so Claude Code does not find them (another case on
+    Windows, backslashes, a trailing slash). Empty when the folder's own key is trusted."""
+    if is_trusted(projects, folder, resolved=resolved):
+        return []
+    exact = set(_cli_forms(folder, resolved))
+    return sorted(k for k in entry_keys(projects, folder, index, resolved)
+                  if k not in exact and _accepted(projects, k))
 
 
 def trust_state(folder, cfg: ClaudeConfig | None = None):
     """True when Claude Code would treat `folder` as trusted, False when not, None when its file can't be
-    read. Inside a repository only the repository root's own entry counts, and for a linked worktree its main
-    checkout's too: Claude Code keeps one project per repository and never asks again inside its worktrees.
-    Outside one, the folder's or a parent's, up to the first folder holding a `.git` (one git can't read
-    still answers for itself). A hint: the file is Claude Code's, not a contract."""
+    read. As the CLI checks it (its own code, read for this): the key is the real path, letter for letter.
+    Inside a repository the folder's own entry or a parent's up to the repository root counts, and for a
+    linked worktree its main checkout's too (the CLI keys a project on the main repository); a folder above
+    the repository root does not. Outside one, the folder's or any parent's, up to the first folder holding
+    a `.git` (one git can't read still answers for itself). A hint: the file is Claude Code's, not a
+    contract."""
     cfg = cfg if cfg is not None else read_claude_config()
     if not cfg.ok:
         return None
     projects = cfg.projects
-    index = key_index(projects)
     root = repo_root_of(folder)
     if root:
         main = main_checkout(root)
-        return is_trusted(projects, root, index) or bool(main and is_trusted(projects, main, index))
+        if main and is_trusted(projects, main, resolved=True):
+            return True
     p = G.resolve(folder)
     while True:
-        if is_trusted(projects, p, index):
+        if is_trusted(projects, p, resolved=True):
             return True
-        if os.path.exists(os.path.join(p, ".git")):
+        if (root and key_norm(p) == key_norm(root)) or os.path.exists(os.path.join(p, ".git")):
             return False
         parent = G._parent(p)
         if parent == p:
             return False
         p = parent
+
+
+def trust_note(folder, cfg: ClaudeConfig | None = None) -> str:
+    """Why a folder trust_state calls untrusted may look trusted in Claude Code's file: its entry (or its
+    repository root's, or its main checkout's) is spelled so the CLI does not find it. Empty otherwise."""
+    cfg = cfg if cfg is not None else read_claude_config()
+    if not cfg.ok:
+        return ""
+    root = repo_root_of(folder)
+    targets = [root or G.resolve(folder)]
+    main = main_checkout(root) if root else None
+    if main:
+        targets.append(main)
+    for t in targets:
+        other = spelled_elsewhere(cfg.projects, t, resolved=True)
+        if other:
+            return ("Claude Code's file has it trusted as %s, but the CLI looks it up as %s, letter for letter, "
+                    "and finds no entry" % (" and ".join(json.dumps(k) for k in other), json.dumps(cli_key(t))))
+    return ""
 
 
 class Candidate:
@@ -618,7 +720,8 @@ class Candidate:
 
 
 def candidates(levels: Levels, projects: dict, depth: int = 1, auto_only: bool = False,
-               deadline: float | None = None, roots=None, pending_only: bool = False) -> tuple:
+               deadline: float | None = None, roots=None, pending_only: bool = False,
+               nested: bool = True) -> tuple:
     """([Candidate], complete) for every repository under the `trusted` roots (only those with `auto` when
     `auto_only`), each judged by the most specific root that covers it: one under a `per-project` or
     `never` root inside a trusted one is left out. `pending_only` leaves out the ones already trusted
@@ -630,7 +733,7 @@ def candidates(levels: Levels, projects: dict, depth: int = 1, auto_only: bool =
     for r in roots if roots is not None else levels.roots:
         if r.level != "trusted" or (auto_only and not r.auto) or not os.path.isdir(r.root):
             continue
-        repos, done = find_repos(r.root, depth, deadline)
+        repos, done = find_repos(r.root, depth, deadline, nested)
         complete = complete and done
         for repo in repos:
             if deadline is not None and time.monotonic() > deadline:

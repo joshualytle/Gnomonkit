@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.8",
+    "interjector": "1.80.12"
+   },
+   "date": "2026-12-08",
+   "note": "Sessions are now told to use the built-in web search by default, with Gnomonkit's web_search as an optional second source."
+  }
+ ]
+}

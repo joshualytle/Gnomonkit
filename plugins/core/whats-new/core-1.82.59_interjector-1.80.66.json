@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.59",
+    "interjector": "1.80.66"
+   },
+   "date": "2026-12-20",
+   "note": "New rules keep orchestrated work from spending usage twice: review rounds close a whole class of defect and are capped, version numbers are assigned before parallel pull requests open, helper sessions report once, the full test suite runs once, and a hold is re-checked before it is reported."
+  }
+ ]
+}

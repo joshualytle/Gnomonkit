@@ -14,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from dataclasses import dataclass, field
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from .netfetch import HTTP, FetchError
 
@@ -100,21 +100,53 @@ def _ts(s):
         return None
 
 
-_GH = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?].*)?$", re.I)
+_GH_HOSTS = ("github.com", "www.github.com")
+# Anchored: the host must be github.com itself, reached by one of the forms package metadata uses
+# (https/http, git+https, ssh/git+ssh, git://, scp-style git@host:owner/name, or a bare host/path).
+# A URL that merely mentions github.com in its path, query or a longer host name does not match.
+_GH = re.compile(r"^(?:(?:git\+)?(?:https?|ssh|git)://(?:[^@/\s]+@)?|git@)?(?:www\.)?github\.com[:/]+"
+                 r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?].*)?$", re.I)
+_GH_SHORT = re.compile(r"^github:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
+
+
+def _owner_name(m) -> "str | None":
+    owner, name = m.group(1), m.group(2)
+    if owner in (".", "..") or name in (".", ".."):
+        return None
+    return "%s/%s" % (owner, name)
 
 
 def github_repo(url) -> "str | None":
-    """owner/name from any GitHub-shaped repository URL, or None."""
+    """owner/name from a GitHub repository URL, or None."""
     if not url or not isinstance(url, str):
         return None
     u = url.strip()
-    m = re.match(r"^(?:github:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$", u)
+    m = _GH_SHORT.match(u)
     if m:
-        return "%s/%s" % (m.group(1), m.group(2))
-    m = _GH.search(u)
+        return _owner_name(m)
+    m = _GH.match(u)
     if not m:
         return None
-    return "%s/%s" % (m.group(1), m.group(2))
+    if "://" in u:
+        try:
+            host = (urlsplit(u).hostname or "").lower()
+        except ValueError:
+            return None
+        if host not in _GH_HOSTS:
+            return None
+    return _owner_name(m)
+
+
+def is_github_url(url) -> bool:
+    """True when url is a GitHub repository URL by its host (not by a substring anywhere in it)."""
+    return isinstance(url, str) and not url.strip().startswith("github:") and github_repo(url) is not None
+
+
+def _pypi_repo(info: dict) -> "str | None":
+    """The first project URL (else the home page) that is a GitHub repository."""
+    urls = info.get("project_urls") or {}
+    home = info.get("home_page")
+    return next((u for u in urls.values() if is_github_url(u)), home if is_github_url(home) else None)
 
 
 class Registries:
@@ -149,10 +181,7 @@ class Registries:
                 d = self.http.json("https://pypi.org/pypi/%s/%s/json" % (quote(pkg.name), quote(version))) or {}
             except FetchError:
                 return None
-            info = d.get("info") or {}
-            urls = info.get("project_urls") or {}
-            return next((u for u in urls.values() if isinstance(u, str) and "github.com" in u),
-                        info.get("home_page") if "github.com" in str(info.get("home_page") or "") else None)
+            return _pypi_repo(d.get("info") or {})
         return None
 
     # ------------------------------------------------------------------------- npm
@@ -197,9 +226,7 @@ class Registries:
         info = doc.get("info") or {}
         p = Package("pypi", info.get("name") or name, page="https://pypi.org/project/%s/" % name)
         p.latest = info.get("version")
-        urls = info.get("project_urls") or {}
-        p.repo_url = next((u for u in urls.values() if isinstance(u, str) and "github.com" in u),
-                          info.get("home_page") if "github.com" in str(info.get("home_page") or "") else None)
+        p.repo_url = _pypi_repo(info)
         first = None
         for ver, files in (doc.get("releases") or {}).items():
             arts, times = [], []
@@ -326,4 +353,4 @@ def pick_artifacts(eco: str, old: "Version | None", new: Version, prefer: str = 
 
 
 __all__ = ["Artifact", "Version", "Package", "Registries", "FetchError", "pick_artifacts", "github_repo",
-           "eco_name", "ECOSYSTEMS", "is_prerelease", "vkey"]
+           "is_github_url", "eco_name", "ECOSYSTEMS", "is_prerelease", "vkey"]

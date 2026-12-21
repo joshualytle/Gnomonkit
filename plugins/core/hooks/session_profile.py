@@ -21,6 +21,10 @@ answer, so it isn't asked again, and is treated as work. Sessions nobody is watc
 Later sessions: re-detect the cheap facts; if they no longer match the saved file, tell the agent to
 ask before updating. Cloud/web sessions (CLAUDE_CODE_REMOTE set) skip the machine file.
 
+An interrupted setup: `gnomonkit setup progress <step>` records each finished step (state "in-progress");
+a `startup` session start then offers to carry on from the next step, even once the profile exists, at most
+MAX_OFFERS times, then one line.
+
 First-run setup: on a `startup` session start (never resume, clear or compact), when no personal
 profile exists and ~/.gnomonkit/onboarding.json says neither done nor skipped, the block carries a
 notice telling the agent to offer setup (the core `onboarding` skill). That happens at most
@@ -369,8 +373,25 @@ def first_run(source, profile_exists: bool, remote: bool) -> tuple:
         del st["profile_option"]
         changed = True
     notice = line = None
-    quiet = (remote or os.environ.get("GNOMONKIT_NO_ONBOARDING") or profile_exists
-             or st.get("state") in ("done", "skipped"))
+    unwatched = remote or os.environ.get("GNOMONKIT_NO_ONBOARDING")
+    if not unwatched and st.get("state") == "in-progress" and source == "startup":
+        # Setup was started and stopped part way (the profile may exist by now): offer to resume it.
+        try:
+            resumes = max(0, int(st.get("resume_offers") or 0))
+        except (TypeError, ValueError):
+            resumes = 0
+        if resumes < C.MAX_OFFERS:
+            st["resume_offers"], changed = resumes + 1, True
+            notice = (
+                "SETUP NOT FINISHED (Gnomonkit): the user started the one-time setup and stopped after the step "
+                "\"%s\". In your first reply, after answering whatever they asked, offer in a sentence to carry on "
+                "from the next step of the core `onboarding` skill (what they answered is saved). If they would "
+                "rather stop for good, run:\n  %s\n(Offer %d of %d. Do not run the setup or save anything without "
+                "their answer.)" % (st.get("step") or "?", C.command_line("setup", "done"), resumes + 1,
+                                   C.MAX_OFFERS))
+        else:
+            line = 'Gnomonkit setup was not finished: ask for "Gnomonkit setup" to carry on.'
+    quiet = (unwatched or profile_exists or st.get("state") in ("done", "skipped", "in-progress"))
     if not quiet:
         try:
             offers = max(0, int(st.get("offers") or 0))

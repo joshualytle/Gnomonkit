@@ -151,11 +151,10 @@ def dead(env, i, state="blocked", folder="alpha-shop", age_h=1.0):
             "startedAt": int((time.time() - age_h * H) * 1000)}
 
 
-BOOT = time.time() - 600
-
-
 def boot_env(**extra):
-    return dict({"GNOMONKIT_DISPATCH_BOOT_TIME": str(BOOT)}, **extra)
+    """A restart ten minutes ago, read when the test runs: dead() dates its sessions from the clock at that
+    point, so a boot time fixed at import drifts past them in a long suite run and they look started after it."""
+    return dict({"GNOMONKIT_DISPATCH_BOOT_TIME": str(time.time() - 600)}, **extra)
 
 
 def resumes(env):
@@ -274,8 +273,8 @@ def test_revive_off_dry_run_and_a_held_lock_start_nothing(env):
     assert rc == 0 and "would resume" in out
     assert not (env["home"] / "dispatch" / "revive.json").exists()
     (env["home"] / "dispatch" / "revive.lock").write_text("1", encoding="utf-8")
-    rc, out, _ = env["run"]("revive", env_extra=boot_env())
-    assert rc == 0 and "another run" in out
+    rc, out, _ = env["run"]("revive", env_extra=boot_env(GNOMONKIT_DISPATCH_REVIVE_LOCK_WAIT="0"))
+    assert rc == 0 and "another run" in out and "checked nothing" in out
     assert resumes(env) == []
 
 
@@ -324,11 +323,67 @@ def test_the_watch_loop_revives_once_when_it_starts(monkeypatch):
     assert seen == []
     with pytest.raises(Stop):
         W.run()
-    assert seen == [{"hidden": True}]
+    assert seen == [{"hidden": True, "lock_wait": 0}]      # it retries on its loop instead of waiting for the lock
 
     class Broken:
         def revive_sessions(self, **kw):
             raise RuntimeError("boom")
 
     monkeypatch.setattr(W, "_dispatch", lambda: Broken())
-    assert W.revive_after_restart() == {}
+    assert W.revive_after_restart() == {"retry": True}
+
+
+# ---- naming an ended session with --only ----------------------------------------------------------
+def test_only_resumes_an_ended_session_already_resumed_this_restart_or_stopped():
+    """A session the user names is resumed whatever the restart bookkeeping says: it ended since."""
+    anchor = 1_000_000.0
+    a = entry(1, "stopped", started=anchor - 2 * H)
+    b = entry(2, "failed", started=anchor - 2 * H)
+    store = {"rv01": rec(a, role="primary", stopped="2026-01-01T00:00:00Z", stopped_by="stop"),
+             "rv02": rec(b, role="primary")}
+    store["rv02"]["revived_after"] = RV.iso(anchor)            # resumed this restart, ended again since
+    from interjector import roles as R
+    rows = RV.select(store, [a, b], anchor, None, anchor + 120, None, only=["rv01", "rv02"],
+                     entry_for=R.entry_for, job=lambda e: {})
+    assert {r["id"]: (r["action"], r.get("was")) for r in rows} == {"rv01": ("resume", "ended"),
+                                                                       "rv02": ("resume", "ended")}
+    rows = RV.select(store, [a, b], anchor, None, anchor + 120, None, entry_for=R.entry_for, job=lambda e: {})
+    assert {r["id"]: r["action"] for r in rows} == {"rv01": "skip", "rv02": "skip"}      # unnamed: as before
+
+
+def test_only_still_refuses_what_is_finished_and_says_why():
+    anchor = 1_000_000.0
+    a = entry(1, "stopped", started=anchor - 2 * H)
+    from interjector import roles as R
+    rows = RV.select({"rv01": rec(a, role="primary", done=True)}, [a], anchor, None, anchor + 120, None,
+                     only=["rv01"], entry_for=R.entry_for, job=lambda e: {})
+    assert rows[0]["action"] == "skip" and "reported done" in rows[0]["reason"]
+
+
+def test_the_ended_brief_does_not_claim_a_restart():
+    text = RV.brief("ended", 1_000_000.0)
+    assert "restart" not in text.lower() and "on request" in text
+
+
+def test_revive_only_an_ended_primary_resumes_it_and_names_the_newest_primary(env):
+    old, new = dead(env, 1, "stopped"), dead(env, 2, "stopped")
+    old["startedAt"] -= 10 * 3600 * 1000
+    agents(env, [old, new])
+    record(env, old, role="primary", revived_after="2000-01-01T00:00:00Z")
+    record(env, new, role="primary")
+    rc, out, err = env["run"]("revive", "--only", "rv01", env_extra=boot_env())
+    assert rc == 0, err
+    assert [c["args"][c["args"].index("--resume") + 1] for c in resumes(env)] == ["2222-1"]
+    assert "claude --bg" not in out
+
+
+def test_revive_only_that_cannot_resume_says_why_and_the_dispatch_command(env):
+    a = dead(env, 1, "stopped")
+    agents(env, [a])
+    record(env, a, role="primary", done="2026-01-01T00:00:00Z")
+    rc, out, err = env["run"]("revive", "--only", "rv01", env_extra=boot_env())
+    assert rc == 0, err
+    assert "nothing to resume" not in out and "reported done" in out and "dispatch.py spawn" in out
+    assert "claude --bg" not in out
+    rc, out, err = env["run"]("revive", "--only", "nosuch", env_extra=boot_env())
+    assert "no dispatch session matches nosuch" in out and "list --all" in out and "claude --bg" not in out

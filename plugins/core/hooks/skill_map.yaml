@@ -32,9 +32,11 @@ situations:
     - before-you-build
     - automate-repeats
     - work-items
+    - planning-sessions
 
   examining-existing-work:
     - diff-review
+    - review-rounds
     - verify-before-asserting
     - owner-is-not-qa
 

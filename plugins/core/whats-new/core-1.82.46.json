@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.46"
+   },
+   "date": "2026-12-19",
+   "note": "The destructive-command interlock no longer refuses a command that only passes a sentence naming a destructive command as a quoted argument to a script, while every way of running it is still refused."
+  }
+ ]
+}

@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.35"
+   },
+   "date": "2026-12-15",
+   "note": "A merge through the session tool no longer fails when other sessions have used up the shared GitHub call pace, because its pre-merge check now waits with the merge's priority."
+  }
+ ]
+}

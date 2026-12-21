@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.56",
+    "interjector": "1.80.64"
+   },
+   "date": "2026-12-19",
+   "note": "Each project's sessions now own the owner's items (with a work item and a priority), an hourly check keeps them true, dashboards read and answer them through the board with no model call, and the plan figure reads as percent used with its reset time.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

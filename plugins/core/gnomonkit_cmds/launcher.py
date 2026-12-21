@@ -186,6 +186,7 @@ def install(folder: str) -> list:
 
 
 def run(args) -> int:
+    C.refuse_elevated("install-launcher")
     folder = C.resolve_path(args.dir or launcher_dir())
     for path in install(folder):
         print("wrote %s" % path)

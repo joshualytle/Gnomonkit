@@ -84,11 +84,17 @@ def dispatched(payload: dict) -> str | None:
 def check(payload: dict) -> dict | None:
     if payload.get("tool_name") != "EnterWorktree" or not dispatched(payload):
         return None
+    import gk_blocks as B
+    if B.level("worktree_guard") == "off":
+        return None
     import gk_grants as GR
-    folder = str(payload.get("cwd") or os.getcwd())
+    folder = GR.from_msys(str(payload.get("cwd") or os.getcwd()))   # /c/x names C:/x, not C:/c/x (#705)
     project = GR.repo_root(folder) or folder
+    sid = payload.get("session_id")
+    B.record("worktree_guard", "enter-worktree", sid if isinstance(sid, str) else None, "worktree",
+             payload=payload)
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": REASON.format(project=project)}}
+                                   "permissionDecisionReason": REASON.format(project=project) + " " + B.footer("worktree_guard")}}
 
 
 def main() -> int:

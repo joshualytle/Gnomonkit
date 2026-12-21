@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.54"
+   },
+   "date": "2026-12-19",
+   "note": "The detached watcher's tests no longer depend on the platform or the order tests run in."
+  }
+ ]
+}

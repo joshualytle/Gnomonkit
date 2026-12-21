@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.65"
+   },
+   "date": "2026-12-20",
+   "note": "The owner-items guide, messages and comments refer to the owner without assuming a gender; nothing changes in how Gnomonkit behaves."
+  }
+ ]
+}

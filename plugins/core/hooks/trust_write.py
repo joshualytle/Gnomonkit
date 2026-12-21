@@ -12,7 +12,8 @@ trust_autodiscover SessionStart hook. For each repository it sets projects["<rep
   2a. Each repository is checked again first, against the levels as they are now: its path must still lead
      to itself (a link or junction made there since the scan is refused, and paths are never resolved
      again after that check), it must still be a repository under a root at the `trusted` level (with
-     `auto` on, for the session-start hook), and its origin's owner must still be listed.
+     `auto` on and within its auto_depth, for the session-start hook and session-dispatch), and its
+     origin's owner must still be listed.
   3. A backup of the file as read goes to ~/.gnomonkit/trust/backups/ (0600; the last BACKUPS kept).
   4. The new text goes to a temp file in the same folder; right before each try at the swap the file is
      read again, and if it changed since step 1, nothing is written. Then os.replace, so a reader sees the
@@ -27,7 +28,9 @@ than LOCK_STALE_S) is moved aside under a name only this process uses and remove
 lock that was judged stale. Session-start state (which roots were scanned, which repositories Gnomonkit
 trusted) lives in ~/.gnomonkit/trust/state.json, so a key Claude Code lost is put back on the next start.
 
-Core plugin only: session-dispatch reads trust (gk_trust) but never writes it. Standard library only.
+Core plugin only: session-dispatch reads trust (gk_trust) and never imports this module. When a folder it
+is about to start in is not trusted, it runs the session-start hook's `--repo` mode (trust_autodiscover.py),
+which trusts only what that hook would trust at the next start. Standard library only.
 """
 from __future__ import annotations
 
@@ -48,6 +51,9 @@ LOCK_STALE_S = 60
 REPLACE_TRIES = 5
 REPLACE_RETRY = os.name == "nt"     # only Windows refuses a replace while another process has the file open
 STATE_VERSION = 1
+# What trusts a repository because its root has `auto` on: the session-start hook (auto, reapply) and
+# session-dispatch through that hook's --repo (dispatch). Each needs auto on and auto_depth to reach it.
+AUTO_BY = ("auto", "reapply", "dispatch")
 _DEC = json.JSONDecoder()
 _WS = " \t\r\n"
 
@@ -168,39 +174,18 @@ class _Layout:
         return "{" + key + self.sep + "true}"
 
 
-_UNSET = object()
-
-
-def _style(projects: dict):
-    """On Windows, (backslashes, upper-case drive letter) as most of the file's own drive-letter keys have
-    them; None when there are none to follow, or elsewhere."""
-    if os.name != "nt":
-        return None
-    keys = [k for k in projects if re.match(r"^[A-Za-z]:[\\/]", k)]
-    if not keys:
-        return None
-    return sum("\\" in k for k in keys) * 2 > len(keys), sum(k[0].isupper() for k in keys) * 2 >= len(keys)
-
-
-def spelling(repo, projects: dict, style=_UNSET) -> str:
-    """The key a new entry gets: the repository root as the scan found it (resolved then, not again here),
-    with forward slashes; on Windows, separators and drive-letter case as most of the file's own
-    drive-letter keys have them (`style`, from _style, to work that out once for many repositories)."""
-    p = _as_found(repo)
-    st = _style(projects) if style is _UNSET else style
-    if st:
-        back, upper = st
-        if back:
-            p = p.replace("/", "\\")
-        p = (p[0].upper() if upper else p[0].lower()) + p[1:]
-    return p
+def spelling(repo, projects: dict | None = None) -> str:
+    """The key a new entry gets: the one Claude Code looks the repository up by (gk_trust.cli_key), which is
+    its root as the scan found it (resolved then, not again here) with forward slashes, letter for letter.
+    The file's own style is not followed: the CLI does not find `c:/x` or `C:\\x` when it looks up `C:/x`."""
+    return T.cli_key(_as_found(repo))
 
 
 def edit_text(text: str, repos: list, projects: dict, index: dict | None = None) -> tuple:
-    """(new text, [(repo, key, change)]) with hasTrustDialogAccepted = true on each repository's entry, every
-    spelling of it that is there, or a new entry when there is none. `repos` are resolved paths, matched as
-    they are (gk_trust.entry_keys resolved=True); `index` is gk_trust.key_index(projects). ValueError when
-    the layout can't be edited safely."""
+    """(new text, [(repo, key, change)]) with hasTrustDialogAccepted = true on each repository's entry under
+    the key Claude Code looks up (spelling), added when missing, and on every other spelling of it that is
+    there. `repos` are resolved paths, matched as they are (gk_trust.entry_keys resolved=True); `index` is
+    gk_trust.key_index(projects). ValueError when the layout can't be edited safely."""
     top = _scan_object(text, _ws(text, 0))
     if text[top.close + 1:].strip(_WS):
         raise ValueError("text after the object")
@@ -212,14 +197,12 @@ def edit_text(text: str, repos: list, projects: dict, index: dict | None = None)
     edits, changes, new = [], [], []
     tkey = json.dumps(T.TRUST_KEY)
     idx = index if index is not None else T.key_index(projects)
-    style = _style(projects)
     for repo in repos:
         keys = T.entry_keys(projects, repo, idx, resolved=True)
-        if not keys:
-            key = spelling(repo, projects, style)
-            new.append((json.dumps(key, ensure_ascii=False), lay.entry_value))
-            changes.append((repo, key, "added entry"))
-            continue
+        exact = spelling(repo)
+        if exact not in keys:
+            new.append((json.dumps(exact, ensure_ascii=False), lay.entry_value))
+            changes.append((repo, exact, "added entry"))
         for key in keys:
             m = pobj.get(key)
             if m is None or not isinstance(projects.get(key), dict):
@@ -436,8 +419,12 @@ def still_allowed(it: Item, levels, by: str) -> str | None:
     if gov is None or gov.level != "trusted":
         return "it is not under a root at the trusted level now (%s)" % ("no root" if gov is None
                                                                          else "level " + gov.level)
-    if (it.by or by) in ("auto", "reapply") and not gov.auto:
-        return "its root has auto off now"
+    if (it.by or by) in AUTO_BY:
+        if not gov.auto:
+            return "its root has auto off now"
+        if not T.auto_reach(now, gov):
+            return ("it is more than %d plain folder(s) under %s (auto_depth), or inside another repository"
+                    % (gov.auto_depth, gov.root))
     ok, why = T.qualifies(now, gov)
     if not ok:
         return why

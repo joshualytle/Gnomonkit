@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.31"
+   },
+   "date": "2026-12-14",
+   "note": "The watcher's alert after a restart is no longer lost when its state file cannot be written."
+  }
+ ]
+}

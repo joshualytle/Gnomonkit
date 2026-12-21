@@ -122,6 +122,15 @@ def test_only_commits_touching_published_paths_count(repo):
                               "next release 0.1.1: run release_public.py build 0.1.1")
 
 
+def test_the_base_is_exact_after_a_later_manifest_publishes_more(repo):
+    base = commit(repo, {"extras/ci.yml": "weekly: true\n"}, "a config, private for now", T0 + 60)
+    release(repo, "0.1.0", T0 + 3600)
+    commit(repo, {"release/public-manifest.txt": MANIFEST + "extras/ci.yml\n"}, "publish the config", T0 + 2 * DAY)
+    gap = rg.compute(str(repo), now=T0 + 3 * DAY)
+    assert gap["base"] == base and gap["base_exact"]
+    assert gap["files_differ"] == 1                         # extras/ci.yml, new on the public side
+
+
 def test_threshold_comes_from_config(repo):
     release(repo, "0.1.0", T0 + 3600)
     commit(repo, {"README.md": "changed\n"}, "docs", T0 + 2 * DAY)

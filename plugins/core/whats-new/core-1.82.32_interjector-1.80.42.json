@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.32",
+    "interjector": "1.80.42"
+   },
+   "date": "2026-12-18",
+   "note": "The board, the poll and sessions make far fewer GitHub calls: each repository's open issues are read once for the work list, the owner list and the roadmap, unchanged lists cost no budget, a `gh` write typed in a session's shell makes the next list ask GitHub again, a repository's own details are kept for an hour, and `gnomonkit github usage` names who used up the shared pace."
+  }
+ ]
+}

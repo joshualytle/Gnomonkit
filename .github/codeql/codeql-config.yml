@@ -1,0 +1,11 @@
+# CodeQL scan scope, read by .github/workflows/security.yml.
+#
+# The scan covers what users install (plugins/**) and the repository's own scripts. Tests and the
+# benchmark build hostile-looking inputs on purpose (look-alike URLs, crafted archives), so their
+# alerts are noise about deliberate fixtures, not findings in shipped code.
+name: gnomonkit-codeql
+
+paths-ignore:
+  - tests/**
+  - bench/**
+  - "**/test_*.py"

@@ -54,11 +54,11 @@ def test_records_and_results_file(tmp_path, arms):
 
 
 def test_launcher_gets_allowlisted_env_only(tmp_path, arms, monkeypatch):
-    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "synthetic-not-real")
+    monkeypatch.setenv("EXAMPLE_SERVICE_TOKEN", "synthetic-not-real")
     calls = []
     run_round(jobs_of(1), arms, tmp_path / "out", "sonnet", launcher=fake(calls=calls), allow_host=True)
     env = calls[0][1]
-    assert "CLOUDFLARE_API_TOKEN" not in env and env["GNOMONKIT_MEMORY_GLOB"] == "" and "CLAUDE_CONFIG_DIR" in env
+    assert "EXAMPLE_SERVICE_TOKEN" not in env and env["GNOMONKIT_MEMORY_GLOB"] == "" and "CLAUDE_CONFIG_DIR" in env
 
 
 def test_each_run_gets_its_own_config_home_tmp_and_gitconfig(tmp_path, arms):
@@ -167,8 +167,9 @@ def test_host_run_needs_allow_host_and_custom_needs_container(tmp_path, arms):
 
 
 def test_out_dir_inside_repo_refused(tmp_path, arms):
+    (tmp_path / "work" / ".git").mkdir(parents=True)   # a work tree of its own: the export is not a git checkout
     with pytest.raises(BenchAbort):
-        run_round(jobs_of(1), arms, Path(__file__).resolve().parent / "out", "sonnet", launcher=fake(),
+        run_round(jobs_of(1), arms, tmp_path / "work" / "out", "sonnet", launcher=fake(),
                   allow_host=True)
 
 

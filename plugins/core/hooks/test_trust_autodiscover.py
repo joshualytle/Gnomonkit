@@ -216,6 +216,103 @@ expect(rc == 0 and out.strip() == "" and read_bytes() == before, "levels with a 
 rc, out, _ = run(raw="not json at all")
 expect(rc == 0, "an unreadable event still exits 0")
 
+
+# ---- auto_depth: group folders (<root>/<group>/<repo>) -------------------------------------------------
+def levels(depth_line=""):
+    with open(os.path.join(GK, "grants.toml"), "w", encoding="utf-8") as fh:
+        fh.write('version = 1\n\n'
+                 '[[trust]]\nroot = "%s"\nlevel = "trusted"\nauto = true\nowners = ["example-user", "Example-Org"]\n%s\n'
+                 '[[trust]]\nroot = "%s"\nlevel = "per-project"\n\n'
+                 '[[trust]]\nroot = "%s"\nlevel = "never"\n\n'
+                 '[[trust]]\nroot = "%s"\nlevel = "trusted"\nowners = ["example-user"]\n'
+                 % (fwd(ROOT), depth_line, fwd(KEEP), fwd(SHUT), fwd(MANUAL)))
+
+
+GROUPED = repo(os.path.join(ROOT, "group", "grouped"), GH + "example-user/grouped")
+TOO_DEEP = repo(os.path.join(ROOT, "group", "sub", "too-deep"), GH + "example-user/too-deep")
+HIDDEN = repo(os.path.join(ROOT, "group", ".hidden"), GH + "example-user/hidden")
+IN_REPO = repo(os.path.join(MINE, "vendored"), GH + "example-user/vendored")
+levels()
+write_config()
+rc, out, _ = run()
+expect(trusted(MINE) and not trusted(GROUPED), "auto_depth unset: only repositories directly under the root")
+levels("auto_depth = 2\n")
+rc, out, _ = run()
+expect(trusted(GROUPED) and fwd(GROUPED) in message(out), "auto_depth = 2 reaches <root>/<group>/<repo>")
+for path, why in ((TOO_DEEP, "three folders down"), (HIDDEN, "under a hidden name below the first level"),
+                  (IN_REPO, "inside another repository"), (KEPT, "under a per-project root")):
+    expect(not trusted(path), "auto_depth = 2 leaves alone a repository %s" % why)
+# A key Claude Code lost is put back at that depth too.
+lost = json.loads(read_bytes().decode("utf-8"))
+del lost["projects"][fwd(GROUPED)]
+write_config(lost)
+rc, out, _ = run()
+expect(trusted(GROUPED) and "put back" in message(out), "a lost key two folders down is put back")
+# The depth is checked again right before the edit: lowered in the meantime, nothing is written.
+lost = json.loads(read_bytes().decode("utf-8"))
+del lost["projects"][fwd(GROUPED)]
+write_config(lost)
+levels()
+rc, out, _ = run()
+expect(not trusted(GROUPED), "with auto_depth back at 1, a repository two folders down is not put back")
+
+
+# ---- --repo: the same checks for one repository, for session-dispatch ------------------------------------
+def one(folder, *extra, env=None):
+    r = subprocess.run([sys.executable, HOOK, "--repo", folder, *extra], input="", capture_output=True, text=True,
+                       encoding="utf-8", env=env or ENV)
+    try:
+        return r.returncode, json.loads(r.stdout), r.stderr
+    except ValueError:
+        return r.returncode, None, r.stdout + r.stderr
+
+
+levels("auto_depth = 2\n")
+write_config()
+NEW_ONE = repo(os.path.join(ROOT, "group", "new-one"), GH + "example-user/new-one")
+before = read_bytes()
+rc, res, err = one(NEW_ONE, "--check")
+expect(rc == 0 and res and res["decision"] == "would-trust" and read_bytes() == before,
+       "--check says it would trust and writes nothing: %r %s" % (res, err[-200:]))
+os.makedirs(os.path.join(NEW_ONE, "src"), exist_ok=True)
+rc, res, err = one(os.path.join(NEW_ONE, "src"))
+expect(rc == 0 and res and res["decision"] == "trusted" and trusted(NEW_ONE) and res["repo"] == fwd(NEW_ONE),
+       "--repo trusts the qualifying repository a folder is in: %r %s" % (res, err[-200:]))
+last = audit()[-1]
+expect(last["event"] == "trusted" and last["by"] == "dispatch" and last["repo"] == fwd(NEW_ONE),
+       "and logs it as trusted by dispatch: %r" % last)
+rc, res, _ = one(NEW_ONE)
+expect(rc == 0 and res["decision"] == "already", "a repository already trusted is left as it is")
+for path, why in ((THEIRS, "an owner not in owners"), (BY_HAND, "a trusted root with auto off"),
+                  (KEPT, "a per-project root"), (TOO_DEEP, "deeper than auto_depth"), (IN_REPO, "inside a repository"),
+                  (os.path.join(TMP, "elsewhere-entirely"), "outside every root")):
+    os.makedirs(path, exist_ok=True)
+    n = len(audit())
+    before = read_bytes()
+    rc, res, _ = one(path)
+    expect(rc == 0 and res and res["decision"] == "declined" and read_bytes() == before,
+           "--repo declines %s: %r" % (why, res))
+    expect(len(audit()) == n + 1 and audit()[-1]["event"] == "declined" and audit()[-1]["by"] == "dispatch",
+           "and logs the decision (%s)" % why)
+OFF_ONE = repo(os.path.join(ROOT, "off-one"), GH + "example-user/off-one")
+rc, res, _ = one(OFF_ONE, env=dict(ENV, GNOMONKIT_TRUST_AUTO="off"))
+expect(rc == 0 and res["decision"] == "declined" and not trusted(OFF_ONE), "GNOMONKIT_TRUST_AUTO=off: --repo trusts nothing")
+# A linked worktree: the CLI keys a project on its main checkout, so that is what is trusted.
+WT_MAIN = repo(os.path.join(ROOT, "wt-main"), GH + "example-user/wt-main")
+WT = os.path.join(WT_MAIN, ".claude", "worktrees", "topic")
+os.makedirs(os.path.join(WT_MAIN, ".git", "worktrees", "topic"), exist_ok=True)
+os.makedirs(WT, exist_ok=True)
+with open(os.path.join(WT, ".git"), "w", encoding="utf-8") as fh:
+    fh.write("gitdir: %s\n" % os.path.join(WT_MAIN, ".git", "worktrees", "topic"))
+with open(os.path.join(WT_MAIN, ".git", "worktrees", "topic", "commondir"), "w", encoding="utf-8") as fh:
+    fh.write("../..\n")
+with open(os.path.join(WT_MAIN, ".git", "worktrees", "topic", "gitdir"), "w", encoding="utf-8") as fh:
+    fh.write(os.path.join(WT, ".git") + "\n")
+rc, res, _ = one(WT)
+expect(rc == 0 and res and res["decision"] == "trusted" and trusted(WT_MAIN) and res["repo"] == fwd(WT_MAIN),
+       "a worktree's main checkout is the one trusted: %r" % (res,))
+levels()
+
 # ---- fails open: an error anywhere prints nothing and exits 0 --------------------------------------
 spec = importlib.util.spec_from_file_location("trust_autodiscover_under_test", HOOK)
 mod = importlib.util.module_from_spec(spec)

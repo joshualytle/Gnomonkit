@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.21",
+    "interjector": "1.80.34"
+   },
+   "date": "2026-12-14",
+   "note": "Sessions and the tick make far fewer GitHub calls: repeated reads are shared, finished pull requests are not asked about again, a spent hourly limit is waited out instead of retried, and `gnomonkit github usage` shows where the calls come from."
+  }
+ ]
+}

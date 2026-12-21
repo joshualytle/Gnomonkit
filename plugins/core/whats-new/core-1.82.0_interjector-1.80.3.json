@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.0",
+    "interjector": "1.80.3"
+   },
+   "date": "2026-12-07",
+   "note": "Sessions get a web_search tool backed by a search API for agents, switched on by setting search.key_source."
+  }
+ ]
+}

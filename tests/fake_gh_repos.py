@@ -112,6 +112,19 @@ def handle(fake, d, pos, one) -> int:
             print(json.dumps(kids))
             return 0
         _die("gh: Not Found (HTTP 404)")
+    m2 = re.match(r"issues/(\d+)$", rest)
+    if m2 and method == "GET":                      # an issue or a pull request, as the REST issues API shows it
+        n = m2.group(1)
+        pr = (r.get("pulls") or {}).get(n)
+        if pr is not None:
+            print(json.dumps({"number": int(n), "state": pr.get("state", "open"),
+                              "pull_request": {"merged_at": pr.get("merged_at")}}))
+            return 0
+        issue = (r.get("issues") or {}).get(n)
+        if issue is None:
+            _die("gh: Not Found (HTTP 404)")
+        print(json.dumps({"number": int(n), "state": str(issue.get("state", "OPEN")).lower()}))
+        return 0
     _die("fake gh: unsupported api path %s" % path, 3)
     return 3
 

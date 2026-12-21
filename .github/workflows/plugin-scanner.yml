@@ -1,0 +1,46 @@
+# HOL AI Plugin Scanner: the scan the awesome-ai-plugins catalog runs before listing a plugin.
+# Why this runs on CI: the plugin catalog scores a listing whose own CI runs its scanner; nothing local can stand in.
+# Running it here keeps the catalog score from slipping between releases, and a listing whose own CI
+# runs the scanner keeps its full trust score.
+# Guide: https://github.com/hashgraph-online/awesome-ai-plugins/blob/main/SCANNER_GUIDE.md
+#
+# Third-party action, so it is held tight: a read-only token, no secrets, checkout credentials not
+# persisted, every action pinned to a full commit SHA (the action verifies the scanner wheel against a
+# committed SHA-256 and PyPI provenance before running it). It reports a score and fails the run only
+# if the score drops below the catalog's listing threshold (75); severity labels never fail it.
+# Like gates.yml: pull requests only (draft PRs skipped), superseded runs cancelled, one short job, and
+# the same runner choice (CI_RUNNER_LINUX when set; a private repository without it fails at once and
+# spends nothing; see the header of gates.yml). A pull request that changes only the long-form docs or
+# the changelog, which the scanner does not score, does not run it.
+name: plugin-scanner
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "docs/**"
+      - "CHANGELOG.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-scanner-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: HOL Plugin Scanner
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashgraph-online/ai-plugin-scanner-action@66a786b6ae4d10838e8e019102e2313e59909e28 # v1.2.824
+        with:
+          plugin_dir: "."
+          min_score: 75
+          fail_on_severity: none

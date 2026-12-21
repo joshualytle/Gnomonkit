@@ -1,6 +1,6 @@
 ---
 name: merge-guidance
-description: Activates when handing the owner a PR to merge or review: say whether to merge now or wait, naming the check and why.
+description: "Activates when handing the owner a PR to merge or review: say whether to merge now or wait, naming the check and why."
 ---
 
 # Merge guidance always states the check policy

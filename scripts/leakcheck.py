@@ -56,10 +56,11 @@ PRIVATE_IP = re.compile(
     r"(?<![\d.])(10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2})(?![\d.])")
 HOME_PATH = re.compile(
     r"(?:[A-Za-z]:[\\/]+Users[\\/]+|/Users/|/home/)"
-    r"(?!(?:<|%|\$|\{|Public|Default|USERNAME|USER|you|your-?name|me|example|runner|ghrunner)\b)[A-Za-z0-9._-]{2,}",
+    r"(?!(?:<|%|\$|\{|Public|Default|USERNAME|USER|you|your-?name|me|example|runner)\b)[A-Za-z0-9._-]{2,}",
     re.I)
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
-EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|anthropic\.com)$|^noreply@", re.I)
+# support@github.com is the address on Dependabot's "Signed-off-by: dependabot[bot]" line: public, and no person's.
+EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|anthropic\.com)$|^noreply@|^support@github\.com$", re.I)
 # A reference to the private development tracker is a dead link in a shipped file. Files only (commit
 # and PR text may name the work item), and docs/specs/ is development-only: the export drops it.
 TRACKER_REF = re.compile(r"Gnomonkit-dev#\d+")
@@ -202,7 +203,14 @@ def main():
         for f in filter(None, names):
             try:
                 data = read(f)
+            except FileNotFoundError:
+                if a.all:       # tracked but deleted in the working tree: nothing there to publish
+                    continue
+                findings.append((f, 0, "unreadable"))
+                continue
             except (OSError, subprocess.CalledProcessError):
+                # A gate that skips what it cannot read passes it unchecked: fail closed instead.
+                findings.append((f, 0, "unreadable"))
                 continue
             pf = path_findings(f, len(data), data)
             findings += pf

@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.81.3"
+   },
+   "date": "2026-12-07",
+   "note": "A find that can delete, run or write to what it matches keeps its name pattern checked by the grants guard."
+  }
+ ]
+}

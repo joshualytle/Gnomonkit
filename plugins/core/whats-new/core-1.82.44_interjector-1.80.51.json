@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.44",
+    "interjector": "1.80.51"
+   },
+   "date": "2026-12-18",
+   "note": "A sub's report, and the notice that it finished, now go to the primary that started it (or the project's running primary when that one has ended) instead of only the orchestrator's digest."
+  }
+ ]
+}

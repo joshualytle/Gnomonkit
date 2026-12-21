@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.26"
+   },
+   "date": "2026-12-15",
+   "note": "The destructive-command interlock no longer misses a command hidden behind a quote, a comment or a substitution it read in the wrong place, and refuses a command it cannot read in time.",
+   "attention": "new-refusal"
+  }
+ ]
+}

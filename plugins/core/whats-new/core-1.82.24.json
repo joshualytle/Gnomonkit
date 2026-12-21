@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.24"
+   },
+   "date": "2026-12-15",
+   "note": "A queued test job that ran no tests is now reported as failed with the reason, instead of as a pass."
+  }
+ ]
+}

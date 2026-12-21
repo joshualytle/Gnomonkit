@@ -20,7 +20,8 @@ root (`run_portal.py`, `scripts/install_portal.py`).
   it fresh nightly. It still holds session titles: suggest `--hide-titles` before it is shared.
 - **Signing in** (server mode or a non-loopback bind): `python run_portal.py login-url` prints a
   sign-in link containing the token. Print it only to the user; never paste it into a commit, a
-  PR, an issue or a shared page. `/logout` ends the browser session; `token init --force` ends all.
+  PR, an issue or a shared page. `/logout` ends the browser session; `token init --force` ends all once the
+  portal restarts (a running server keeps the token it started with).
 - **A "refusing the data folder" error** means another account owns the folder or can write to it.
   Show the user the message, including its `chmod 700` hint; do not run the chmod for them.
 

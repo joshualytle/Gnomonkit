@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.14",
+    "interjector": "1.80.22",
+    "portal": "1.2.1"
+   },
+   "date": "2026-12-12",
+   "note": "No test run can register, change or remove a real scheduled task, even a test that clears its own test markers."
+  }
+ ]
+}

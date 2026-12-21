@@ -1,0 +1,1290 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.73.0",
+    "interjector": "1.73.0"
+   },
+   "date": "2026-12-04",
+   "note": "On Windows, windows that agent sessions open through the job queue now run on a hidden desktop of their own, so they never appear on your screen or take focus, and a window-opening command started outside the queue is refused; `queue.hidden_desktop` chooses which jobs go there.",
+   "attention": "behaviour-change",
+   "os": [
+    "windows"
+   ],
+   "ask": [
+    {
+     "key": "queue.hidden_desktop",
+     "os": [
+      "windows"
+     ]
+    }
+   ]
+  },
+  {
+   "versions": {
+    "interjector": "1.72.3"
+   },
+   "date": "2026-12-04",
+   "note": "When a main session hands off, its running helper sessions now move to the new main session, which is told before the old one stops, and the health check names who should take over any helper left without one."
+  },
+  {
+   "versions": {
+    "core": "1.72.2",
+    "interjector": "1.72.2"
+   },
+   "date": "2026-12-04",
+   "note": "The CI-runner guard now recognises an allowed project when the shell reports its folder as a Git Bash, Cygwin or WSL drive path.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.72.1",
+    "interjector": "1.72.1"
+   },
+   "date": "2026-12-04",
+   "note": "A merge now waits its turn ahead of other sessions' routine GitHub calls instead of being refused, and the GitHub wait setting is read from the environment or your profile."
+  },
+  {
+   "versions": {
+    "core": "1.72.0",
+    "interjector": "1.72.0"
+   },
+   "date": "2026-12-04",
+   "note": "When a safety check keeps refusing calls, the session list and health report now show the last few refused calls with secrets removed, so you can tell a wrong refusal from a correct one."
+  },
+  {
+   "versions": {
+    "core": "1.71.1"
+   },
+   "date": "2026-12-04",
+   "note": "Agents can no longer read the board server's token by searching or listing its folder, while everyday commands that mention the home folder still run.",
+   "attention": "new-refusal"
+  },
+  {
+   "versions": {
+    "core": "1.71.0",
+    "interjector": "1.71.0"
+   },
+   "date": "2026-12-04",
+   "note": "You can now clear old sessions that were never started, archiving explains why it keeps each session, and a handoff starts the new main session on the same model as the one it replaces."
+  },
+  {
+   "versions": {
+    "core": "1.70.3",
+    "interjector": "1.70.5"
+   },
+   "date": "2026-12-04",
+   "note": "A message to an ended session or a call that lost its parent session is no longer reported as a probable guard bug when it repeats.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.70.2",
+    "interjector": "1.70.4"
+   },
+   "date": "2026-12-04",
+   "note": "The note at the end of a format-rule refusal reads correctly again.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.70.0"
+   },
+   "date": "2026-12-04",
+   "note": "A queued job naming several shared resources is no longer passed for ever by jobs naming one of them, and resource names ignore case.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.70.0"
+   },
+   "date": "2026-12-04",
+   "note": "Heavy jobs can now name a shared resource, such as a port or an emulator, with `--needs`, and two jobs naming the same one never run at the same time."
+  },
+  {
+   "versions": {
+    "core": "1.69.5",
+    "interjector": "1.70.2"
+   },
+   "date": "2026-12-04",
+   "note": "A refused call whose parent process is gone now explains why and what to do, and a message to an ended session no longer points you at permissions."
+  },
+  {
+   "versions": {
+    "interjector": "1.70.1"
+   },
+   "date": "2026-12-04",
+   "note": "The board server now restarts itself on the new version after a plugin update and stops when its scheduled task ends, and a refused caller is told when the server is older than the installed plugin."
+  },
+  {
+   "versions": {
+    "core": "1.69.4"
+   },
+   "date": "2026-12-04",
+   "note": "The memory watch now says what the unaccounted-for memory is made of instead of always blaming a virtual machine, and it no longer alerts about a missing trim when only commit is high."
+  },
+  {
+   "versions": {
+    "core": "1.69.3"
+   },
+   "date": "2026-12-04",
+   "note": "A safety check that cannot load, crashes or exits unexpectedly now blocks the calls it protects against instead of letting them through.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "core": "1.69.2"
+   },
+   "date": "2026-12-04",
+   "note": "Guards that protect secrets or irreversible actions now also block on their own errors and on unreadable input, while a missing list file no longer blocks ordinary calls.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.70.0"
+   },
+   "date": "2026-12-04",
+   "note": "A background session whose heavy test or build finished while it sat idle is now asked to carry on, and the hourly idle nudge skips sessions during a usage stop, in a paused project or at its usage ceiling."
+  },
+  {
+   "versions": {
+    "core": "1.69.1"
+   },
+   "date": "2026-12-04",
+   "note": "A scheduled agent job whose input contains a non-ASCII character now runs on Windows instead of failing."
+  },
+  {
+   "versions": {
+    "core": "1.69.0"
+   },
+   "date": "2026-12-04",
+   "note": "Lessons that only mention words like user, human or blocks are no longer withheld by the owner-only gate.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.69.0"
+   },
+   "date": "2026-12-04",
+   "note": "Lessons now yield to an owner's correction, need the owner's dated quote for owner-only claims, and show their evidence date and a corrected-session mark.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.68.8"
+   },
+   "date": "2026-12-04",
+   "note": "The release-trailer check can no longer be skipped by faking a bot author address, and it now catches commits that touch published files with non-ASCII names.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.68.8"
+   },
+   "date": "2026-12-04",
+   "note": "For contributors: commits that change a published file are now refused unless they carry Origin and Release-Note trailers."
+  },
+  {
+   "versions": {
+    "core": "1.68.7",
+    "interjector": "1.69.2"
+   },
+   "date": "2026-12-04",
+   "note": "Security policies, the CI-runner guard, the usage watch and the owner-switch doc now describe what the code does.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.68.6"
+   },
+   "date": "2026-12-04",
+   "note": "The trust and blocks status lines now point to the board form as well as the terminal command.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.68.5",
+    "interjector": "1.69.1"
+   },
+   "date": "2026-12-03",
+   "note": "After a mid-week plan change, the plan meter now follows the new lower figure, and a reading it cannot trust no longer sends warnings or stop orders."
+  },
+  {
+   "versions": {
+    "interjector": "1.69.0"
+   },
+   "date": "2026-12-03",
+   "note": "The session health check now warns when the board server is still running an older plugin version than the one installed, and says how to restart it."
+  },
+  {
+   "versions": {
+    "core": "1.68.4"
+   },
+   "date": "2026-12-03",
+   "note": "A read-only listing of a remote machine's home folder over ssh is no longer refused, while destructive remote commands still are."
+  },
+  {
+   "versions": {
+    "core": "1.68.2",
+    "interjector": "1.68.1"
+   },
+   "date": "2026-12-03",
+   "note": "When a heavy job is held or stopped for low memory, the notice now names the main session to message, or says the project has none."
+  },
+  {
+   "versions": {
+    "core": "1.68.1",
+    "interjector": "1.68.0"
+   },
+   "date": "2026-12-03",
+   "note": "Restarts, usage-limit resets and lifted usage stops now follow one set of start rules that never resume anything during a usage stop, in a paused project or at a project's ceiling, and record why each session was or was not started.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "interjector": "1.67.2"
+   },
+   "date": "2026-12-03",
+   "note": "A handoff that retires a session is net zero against the session cap.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.67.1"
+   },
+   "date": "2026-12-03",
+   "note": "Stop enforcement treats a new usage window as a new stop, no longer raises a false resumed-work notice after an upgrade, logs a failed usage-timer install once, and refuses an exemption for an unknown session.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.68.0",
+    "interjector": "1.67.0"
+   },
+   "date": "2026-12-03",
+   "note": "The activity journal.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.67.0",
+    "interjector": "1.66.0"
+   },
+   "date": "2026-12-03",
+   "note": "The main session is now woken only for new findings, GitHub calls are paced across sessions, idle sessions with work are prompted to carry on, and questions nobody is waiting on no longer stay in your to-do list."
+  },
+  {
+   "versions": {
+    "core": "1.66.3"
+   },
+   "date": "2026-12-03",
+   "note": "Restoring cleaned-up folders no longer depends on drive scan order.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.65.2"
+   },
+   "date": "2026-12-03",
+   "note": "A refused session start now names the next command to try, so the session can diagnose and start it in the same turn instead of asking you to run commands or edit settings."
+  },
+  {
+   "versions": {
+    "interjector": "1.65.1"
+   },
+   "date": "2026-12-03",
+   "note": "The session health check no longer claims the limit-resume timer never ran when it runs but has nothing to resume, and treats the here-document rule as a format rule rather than a probable guard bug.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.66.2"
+   },
+   "date": "2026-12-03",
+   "note": "A rate-limited repository lookup is no longer reported as no repository."
+  },
+  {
+   "versions": {
+    "core": "1.66.1",
+    "interjector": "1.65.0"
+   },
+   "date": "2026-12-03",
+   "note": "Stop enforcement now releases a hard-stopped session the owner approves, ignores compaction and self-scheduled rows as approval, keeps state across overlapping stops, surfaces a look-only pass and a session that resumed work after complying, and registers the usage watch's timer once a ceiling is set.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.66.0"
+   },
+   "date": "2026-12-03",
+   "note": "Claude is now reminded to read a run's decision trace before fixing a failure that repeats, and to check the docs before saying how a Claude product authenticates or bills."
+  },
+  {
+   "versions": {
+    "interjector": "1.64.0"
+   },
+   "date": "2026-12-03",
+   "note": "A primary handoff always names the new primary with the next version number, and a retired primary is renamed with (retired) instead of (old).",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.65.5",
+    "interjector": "1.63.1"
+   },
+   "date": "2026-12-03",
+   "note": "Safety checks no longer refuse what session briefs tell sessions to do: reviewers are told the one folder they may write to, merged branches can be deleted, and notes in the dispatch folder can be edited through a plain shell variable."
+  },
+  {
+   "versions": {
+    "core": "1.65.4",
+    "interjector": "1.63.0"
+   },
+   "date": "2026-12-03",
+   "note": "The main session's scripted poll can ask a local model on your own machine to sort a wake's findings by urgency; it stays off until you name a local agent command."
+  },
+  {
+   "versions": {
+    "interjector": "1.62.1"
+   },
+   "date": "2026-12-03",
+   "note": "A main session that takes over from another now reads the answers on every recently updated page and tells idle sessions to carry on, instead of reporting that there is nothing to route."
+  },
+  {
+   "versions": {
+    "core": "1.65.3"
+   },
+   "date": "2026-12-03",
+   "note": "Shell commands that only read or list, such as ls, cat, grep or a read-only loop, no longer get refused by the protected-file check, and its refusals now name the exact command and file."
+  },
+  {
+   "versions": {
+    "interjector": "1.62.0"
+   },
+   "date": "2026-12-03",
+   "note": "Replacing or ending a session now removes the old one from the session list automatically, and finished branches and worktrees are cleaned up by a scheduled pass."
+  },
+  {
+   "versions": {
+    "interjector": "1.61.2"
+   },
+   "date": "2026-11-30",
+   "note": "Usage-stop enforcement counts only the owner's own words as approval and treats a session that ended its turn as complied.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.65.2",
+    "interjector": "1.61.1"
+   },
+   "date": "2026-11-30",
+   "note": "A heavy job cancelled by a usage stop is not offered for rerun until the stop lifts.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.65.0",
+    "interjector": "1.61.0"
+   },
+   "date": "2026-11-30",
+   "note": "When a usage stop is reached, every session is told once to finish up, any session that keeps working is stopped, and the result shows on the board.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "core": "1.65.1"
+   },
+   "date": "2026-11-30",
+   "note": "You can now put a failed or stopped queue job back in line from the board."
+  },
+  {
+   "versions": {
+    "core": "1.65.0",
+    "interjector": "1.61.0"
+   },
+   "date": "2026-11-30",
+   "note": "A double tap on the board's Run again queues the job once, its output is kept in a log file, and the usage stop is read the same way by the board and the queue.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.65.0",
+    "interjector": "1.61.0"
+   },
+   "date": "2026-11-29",
+   "note": "A failed or stopped heavy job can be put back in line from the board or the phone, and a job stopped for plan usage is not offered again while that stop holds.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.64.0",
+    "interjector": "1.60.0"
+   },
+   "date": "2026-11-29",
+   "note": "Messages typed into a retired primary are forwarded more reliably and never mistaken for other text, the checker can no longer edit what it reviews, and the context watch shares the health check's rule for which primaries orchestrate.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.64.0",
+    "interjector": "1.60.0"
+   },
+   "date": "2026-11-29",
+   "note": "A project's main session now hands off at the end of the task it is on rather than mid-task, keeps heavy work out of its own context, starts leaner, and forwards anything typed into it afterwards to its successor.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "interjector": "1.59.0"
+   },
+   "date": "2026-11-29",
+   "note": "The session health check can now be read as JSON by an app, and each recommended limit change can be approved or declined on its own."
+  },
+  {
+   "versions": {
+    "core": "1.63.0",
+    "interjector": "1.59.0"
+   },
+   "date": "2026-11-29",
+   "note": "A scheduled health check now finds wrong context limits and unhealthy sessions in every project, and wakes the main session only when something is wrong."
+  },
+  {
+   "versions": {
+    "core": "1.62.3",
+    "interjector": "1.58.2"
+   },
+   "date": "2026-11-29",
+   "note": "Your answers to a session's questions now go through a queue that keeps the board's proof, and the session reads them with one command."
+  },
+  {
+   "versions": {
+    "core": "1.62.2"
+   },
+   "date": "2026-11-29",
+   "note": "Game mode no longer mistakes a maximized window for a game, and hidden runs keep arguments with spaces whole.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.62.1",
+    "interjector": "1.58.1"
+   },
+   "date": "2026-11-29",
+   "note": "Game mode now notices games from your installed launchers without any setup, and frees the graphics card by unloading local AI models when you start playing."
+  },
+  {
+   "versions": {
+    "core": "1.62.0"
+   },
+   "date": "2026-11-29",
+   "note": "Game mode now notices games from your installed launchers without any setup, and frees the graphics card by unloading local AI models when you start playing.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.62.0",
+    "interjector": "1.58.0"
+   },
+   "date": "2026-11-29",
+   "note": "While you play a game, work that would open a window waits until you stop or runs hidden, and everything else keeps running in the background at low priority.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "core": "1.60.14",
+    "interjector": "1.56.14"
+   },
+   "date": "2026-11-29",
+   "note": "The memory watch now finds a leak that begins after a long flat stretch, and a failing breakdown no longer stops the memory record being written."
+  },
+  {
+   "versions": {
+    "core": "1.60.14",
+    "interjector": "1.56.14"
+   },
+   "date": "2026-11-29",
+   "note": "The memory watch's history and growth-alert settings now appear in the preference catalogue.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.13",
+    "interjector": "1.56.13"
+   },
+   "date": "2026-11-29",
+   "note": "The memory watch now says why commit is high, keeps a history, names what is growing fastest and who owns it, and alerts before commit reaches its limit."
+  },
+  {
+   "versions": {
+    "core": "1.60.12",
+    "interjector": "1.56.12"
+   },
+   "date": "2026-11-29",
+   "note": "Gnomonkit now has a read-only preference catalogue and a `pref` command that shows what each part really uses, what you decided and what is only a default, and flags where parts disagree."
+  },
+  {
+   "versions": {
+    "core": "1.61.2",
+    "interjector": "1.57.2"
+   },
+   "date": "2026-11-29",
+   "note": "The preference reader now matches the projects-root and plan loaders for a blank option and a file with a byte-order mark.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.61.1",
+    "interjector": "1.57.1"
+   },
+   "date": "2026-11-29",
+   "note": "The preference reader now matches how the plan, feature switches and projects root are read today and reports where components disagree.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.61.0",
+    "interjector": "1.57.0"
+   },
+   "date": "2026-11-29",
+   "note": "Gnomonkit now has a read-only preference catalogue and a pref command that shows what each part really uses, what you decided and what is only a default.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.56.11"
+   },
+   "date": "2026-11-29",
+   "note": "The owner step for accepting the trust prompt no longer depends on shell quoting and works in PowerShell 5.1, cmd and for folders with a quote in the name.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.11",
+    "interjector": "1.56.10"
+   },
+   "date": "2026-11-29",
+   "note": "Refusals for a call no permission covers now name the board form or the step an agent files for you, rather than sending you only to a terminal."
+  },
+  {
+   "versions": {
+    "core": "1.60.10",
+    "interjector": "1.56.9"
+   },
+   "date": "2026-11-29",
+   "note": "Refusal texts now name the board form or the owner step an agent files, and never send the reader only to a terminal.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.9"
+   },
+   "date": "2026-11-29",
+   "note": "The board's missing-token step is filed again after an undo, and the docs list the same-user residuals plainly.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.8",
+    "interjector": "1.56.8"
+   },
+   "date": "2026-11-29",
+   "note": "Every role-based command works out who is running it from the process tree, and with no board token yet only the owner's own start creates it.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.7"
+   },
+   "date": "2026-11-29",
+   "note": "The grants guard no longer refuses a sed, echo or printf that only mentions a guarded command when the rest of the call is a short list of read-only commands.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.6",
+    "interjector": "1.56.7"
+   },
+   "date": "2026-11-29",
+   "note": "Every protected switch now has a board route with Undo, and the main session may add one narrow permission when you order it."
+  },
+  {
+   "versions": {
+    "core": "1.60.5",
+    "interjector": "1.56.6"
+   },
+   "date": "2026-11-28",
+   "note": "Safe leftovers of finished sessions are now cleaned up by default, and setup grants the orchestration project the whole projects folder so new projects need no extra permission."
+  },
+  {
+   "versions": {
+    "core": "1.60.4",
+    "interjector": "1.56.5"
+   },
+   "date": "2026-11-28",
+   "note": "Repeated here-document refusals are now reported as an agent stuck on a format rule or wasting retries, not as a safety-check bug, and helper sessions are told the rule at start."
+  },
+  {
+   "versions": {
+    "interjector": "1.56.4"
+   },
+   "date": "2026-11-28",
+   "note": "A session brief or handoff written from inside a Claude Code session now opens with a line naming that session and saying the text is not your own words."
+  },
+  {
+   "versions": {
+    "core": "1.60.3",
+    "interjector": "1.56.3"
+   },
+   "date": "2026-11-28",
+   "note": "A limit change now counts as typed at a terminal only when the process chain leads unbroken to a real terminal or desktop, and every terminal change shows on the board with Undo."
+  },
+  {
+   "versions": {
+    "core": "1.60.2",
+    "interjector": "1.56.2"
+   },
+   "date": "2026-11-28",
+   "note": "A limit change counts as typed at a terminal only when the process chain leads unbroken to a real terminal or desktop, and every terminal change is shown on the board with Undo, a loosening flagged until seen.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.60.2",
+    "interjector": "1.56.2"
+   },
+   "date": "2026-11-28",
+   "note": "The main session can now carry out your usage-limit orders, raising or lowering limits, with every change logged and shown on the board with Undo."
+  },
+  {
+   "versions": {
+    "interjector": "1.55.8"
+   },
+   "date": "2026-11-28",
+   "note": "A session cap saved in your user settings no longer stops every session start, and an inherited override above it is ignored with a note."
+  },
+  {
+   "versions": {
+    "core": "1.59.8",
+    "interjector": "1.55.7"
+   },
+   "date": "2026-11-28",
+   "note": "A session's --max, --session and --yes flags now follow its own roles record (a session with no record counts as a sub); a caller that clears or overrides its own environment is not stopped until a later change moves the checks to process ancestry.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.55.6"
+   },
+   "date": "2026-11-28",
+   "note": "A note one session sends another is now labelled with the sending session, so it is no longer read as an instruction from you."
+  },
+  {
+   "versions": {
+    "core": "1.59.7"
+   },
+   "date": "2026-11-28",
+   "note": "A hook guard that fails to load now blocks calls that touch protected files instead of letting them through.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.59.6",
+    "portal": "1.0.3",
+    "supply-chain": "1.0.7"
+   },
+   "date": "2026-11-28",
+   "note": "The usage-share block names the phone board first, and the patch-review and portal skills describe their checks accurately.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.55.5"
+   },
+   "date": "2026-11-27",
+   "note": "Starting a project's main session no longer refuses because of an old one that has already ended, and `--replace` now takes the slot from a differently named live session."
+  },
+  {
+   "versions": {
+    "interjector": "1.55.4"
+   },
+   "date": "2026-11-27",
+   "note": "Reconcile no longer advises deleting the permanent branches of a dev, test, beta promotion chain.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.55.3"
+   },
+   "date": "2026-11-25",
+   "note": "The phone board and app can now show the main session's on/off switch, its latest changes and the limits in force."
+  },
+  {
+   "versions": {
+    "core": "1.59.5",
+    "interjector": "1.55.2"
+   },
+   "date": "2026-11-25",
+   "note": "You can now set, change and remove every usage limit from the phone board, and allow the main session to change them on your order."
+  },
+  {
+   "versions": {
+    "core": "1.59.4",
+    "interjector": "1.55.1"
+   },
+   "date": "2026-11-25",
+   "note": "The board page lets the owner set the plan percent where every project stops, from a phone, and `usage show` says when none is set.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.59.3"
+   },
+   "date": "2026-11-24",
+   "note": "The owner queue shows each ask whole, takes its command from the newest ask, and no longer hides an open step because older asks' links merged.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.59.2"
+   },
+   "date": "2026-11-24",
+   "note": "The grants guard no longer refuses session-dispatch commands whose free text merely mentions a protected file or the plan meter.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.55.0"
+   },
+   "date": "2026-11-24",
+   "note": "Starting or reviving a project's session no longer refuses because of a primary that has already ended, and the messages say why and what to run.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.59.1"
+   },
+   "date": "2026-11-24",
+   "note": "The memory watch install and the shared MCP login task now register correctly, including over a task first made from an Administrator terminal.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.59.0",
+    "interjector": "1.54.0"
+   },
+   "date": "2026-11-24",
+   "note": "Allowed projects' sessions can now use stored tokens without reading them, and a check stops 1Password prompts from sessions that lack the service account token.",
+   "attention": "new-refusal"
+  },
+  {
+   "versions": {
+    "interjector": "1.53.0"
+   },
+   "date": "2026-11-24",
+   "note": "After a restart, the session list now shows one row per resumed session instead of a dead twin beside it."
+  },
+  {
+   "versions": {
+    "core": "1.58.0",
+    "interjector": "1.52.0"
+   },
+   "date": "2026-11-21",
+   "note": "A scheduled memory watch now trims memory, holds heavy jobs and alerts on its own, with a game mode and a commit diagnostic."
+  },
+  {
+   "versions": {
+    "core": "1.57.1"
+   },
+   "date": "2026-11-21",
+   "note": "Guard refusals say what to do first, and the leak gate now fails on a file it cannot read instead of skipping it.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.57.0",
+    "interjector": "1.51.0"
+   },
+   "date": "2026-11-20",
+   "note": "A project outside the CI-runner list now gets a plain no and a request command, and only you can approve a runner for it with `gnomonkit ci allow`."
+  },
+  {
+   "versions": {
+    "core": "1.56.0",
+    "interjector": "1.50.0"
+   },
+   "date": "2026-11-20",
+   "note": "A new CI-runner check limits CI runner jobs, runner starts and workflow runs to the projects you list, and asks every other project for a logged justification.",
+   "attention": "new-refusal"
+  },
+  {
+   "versions": {
+    "core": "1.55.0",
+    "interjector": "1.49.0"
+   },
+   "date": "2026-11-20",
+   "note": "A safety check that keeps refusing now shows as a warning line in the session list, and every block tells the session to report it if it looks wrong."
+  },
+  {
+   "versions": {
+    "core": "1.54.1"
+   },
+   "date": "2026-11-20",
+   "note": "Sessions can now reply to a message from another session without the grants guard refusing the reply.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.54.0"
+   },
+   "date": "2026-11-20",
+   "note": "The MCP login task now restarts the shared server copy within 5 minutes if it stopped."
+  },
+  {
+   "versions": {
+    "core": "1.54.0"
+   },
+   "date": "2026-11-20",
+   "note": "MCP relays now start and keep one shared server copy themselves, move sessions off private copies without a restart, and `mcp status` shows what private copies cost."
+  },
+  {
+   "versions": {
+    "core": "1.53.1",
+    "interjector": "1.48.1"
+   },
+   "date": "2026-11-20",
+   "note": "The grants refusal's footer no longer repeats the grants command.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.53.0",
+    "interjector": "1.48.0"
+   },
+   "date": "2026-11-20",
+   "note": "Setup now lists every check Gnomonkit adds and lets you keep, loosen or turn off each one, and every refusal says which check made it and how to switch it off."
+  },
+  {
+   "versions": {
+    "core": "1.53.0",
+    "interjector": "1.48.0"
+   },
+   "date": "2026-11-20",
+   "note": "Setup now lists every check Gnomonkit adds, lets you keep, loosen or turn off each one, and every refusal says which check made it and how to switch it off.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.52.0",
+    "interjector": "1.47.0"
+   },
+   "date": "2026-11-20",
+   "note": "Orchestration works out of the box with a default permission for every project under the projects folder: approve it, or choose something stricter with `gnomonkit setup security` in a terminal.",
+   "attention": "action-needed"
+  },
+  {
+   "versions": {
+    "core": "1.51.2",
+    "interjector": "1.46.2"
+   },
+   "date": "2026-11-20",
+   "note": "The grants guard no longer refuses a granted session start when the folder is written the Git Bash way, like /c/Projects/app.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.51.1",
+    "interjector": "1.46.1"
+   },
+   "date": "2026-11-14",
+   "note": "When a session hands off, every session that reports to it is told the new session's name in the same step."
+  },
+  {
+   "versions": {
+    "interjector": "1.46.0"
+   },
+   "date": "2026-11-14",
+   "note": "The board now shows this week's picks against the plan and each product's roadmap, with Pick and Unpick buttons."
+  },
+  {
+   "versions": {
+    "core": "1.51.0",
+    "interjector": "1.45.0"
+   },
+   "date": "2026-11-14",
+   "note": "New `work roadmap` and `work week` commands show each product's milestone timeline with estimates and let you pick this week's work against the plan left."
+  },
+  {
+   "versions": {
+    "core": "1.50.0"
+   },
+   "date": "2026-11-14",
+   "note": "`gnomonkit work estimate` forecasts the plan usage an open item or milestone will need, with its measured error."
+  },
+  {
+   "versions": {
+    "core": "1.49.0",
+    "interjector": "1.44.0"
+   },
+   "date": "2026-11-14",
+   "note": "Gnomonkit now records what each finished work item cost in plan usage, in a ledger kept on your own machine."
+  },
+  {
+   "versions": {
+    "core": "1.48.0",
+    "interjector": "1.43.0"
+   },
+   "date": "2026-11-14",
+   "note": "A new agent-jobs feature runs small recurring jobs on Managed Agents."
+  },
+  {
+   "versions": {
+    "core": "1.47.0",
+    "interjector": "1.42.0"
+   },
+   "date": "2026-11-14",
+   "note": "You can now set usage ceilings for the plan, and a usage watch tracks them."
+  },
+  {
+   "versions": {
+    "core": "1.46.0",
+    "interjector": "1.41.0"
+   },
+   "date": "2026-11-14",
+   "note": "Gnomonkit can now record the plan usage reading."
+  },
+  {
+   "versions": {
+    "interjector": "1.40.0"
+   },
+   "date": "2026-11-13",
+   "note": "The sweep now cleans up unlabelled worktrees that are provably finished."
+  },
+  {
+   "versions": {
+    "interjector": "1.39.0"
+   },
+   "date": "2026-11-13",
+   "note": "A new reconcile command finds work that was never closed out."
+  },
+  {
+   "versions": {
+    "core": "1.45.0"
+   },
+   "date": "2026-11-13",
+   "note": "A claim whose session no longer runs here is ORPHANED.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.38.0"
+   },
+   "date": "2026-11-13",
+   "note": "A helper session that ended without reporting done is now handed on at once."
+  },
+  {
+   "versions": {
+    "core": "1.44.0",
+    "interjector": "1.37.0"
+   },
+   "date": "2026-11-13",
+   "note": "The merge command now leaves nothing behind after it finishes."
+  },
+  {
+   "versions": {
+    "core": "1.43.0",
+    "interjector": "1.36.0"
+   },
+   "date": "2026-11-13",
+   "note": "A helper session's done step now checks what it leaves behind."
+  },
+  {
+   "versions": {
+    "core": "1.42.0"
+   },
+   "date": "2026-11-13",
+   "note": "`gnomonkit boundary` now reports what leaves your machine."
+  },
+  {
+   "versions": {
+    "core": "1.41.0",
+    "interjector": "1.35.0"
+   },
+   "date": "2026-11-13",
+   "note": "A session that reaches its context limit now has its successor started for it."
+  },
+  {
+   "versions": {
+    "core": "1.40.0",
+    "interjector": "1.34.0"
+   },
+   "date": "2026-11-13",
+   "note": "You can now pause a project with one command, and the poll wakes the main session once per usage-limit window."
+  },
+  {
+   "versions": {
+    "core": "1.39.0"
+   },
+   "date": "2026-11-13",
+   "note": "Shipped skills follow the Agent Skills format.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.38.0"
+   },
+   "date": "2026-11-13",
+   "note": "`gnomonkit audit-log` now reads every audit file at once."
+  },
+  {
+   "versions": {
+    "core": "1.37.0"
+   },
+   "date": "2026-11-13",
+   "note": "Queue numbers and history are now available in a form a dashboard can read."
+  },
+  {
+   "versions": {
+    "interjector": "1.33.1"
+   },
+   "date": "2026-11-13",
+   "note": "Poll skips old and orphaned ended jobs.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.36.0"
+   },
+   "date": "2026-11-13",
+   "note": "The owner queue settles asks that no longer need the owner.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.33.0"
+   },
+   "date": "2026-11-13",
+   "note": "An orchestrator's routine checks run as a script.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.35.1"
+   },
+   "date": "2026-11-13",
+   "note": "Running subs are no reason to put off a handoff.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.32.0"
+   },
+   "date": "2026-11-13",
+   "note": "A handoff now carries running helper sessions over to the successor."
+  },
+  {
+   "versions": {
+    "core": "1.35.0"
+   },
+   "date": "2026-11-12",
+   "note": "You can now run planning sessions by voice or by typing."
+  },
+  {
+   "versions": {
+    "interjector": "1.31.0"
+   },
+   "date": "2026-11-12",
+   "note": "Work now restarts by itself after a usage limit resets.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "core": "1.34.0",
+    "interjector": "1.30.0"
+   },
+   "date": "2026-11-12",
+   "note": "Heavy jobs from many sessions now take turns through `gnomonkit queue run` instead of starting at once.",
+   "attention": "behaviour-change"
+  },
+  {
+   "versions": {
+    "core": "1.33.1"
+   },
+   "date": "2026-11-11",
+   "note": "Mcp status counts one copy of a server once.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.33.0",
+    "interjector": "1.29.0"
+   },
+   "date": "2026-11-11",
+   "note": "Dispatch now applies your own automatic folder trust setting."
+  },
+  {
+   "versions": {
+    "core": "1.32.0",
+    "interjector": "1.28.0"
+   },
+   "date": "2026-11-11",
+   "note": "While a usage-limit window is running hot, queued helper sessions are now held."
+  },
+  {
+   "versions": {
+    "core": "1.31.2",
+    "interjector": "1.27.1"
+   },
+   "date": "2026-11-11",
+   "note": "A session now deletes its own branch as it merges, and never a branch another one is stacked on."
+  },
+  {
+   "versions": {
+    "core": "1.31.1"
+   },
+   "date": "2026-11-11",
+   "note": "The grants guard lets text that only mentions the trust record or trust sync through.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.27.0"
+   },
+   "date": "2026-11-11",
+   "note": "Closing out a project now reviews it before archiving its sessions."
+  },
+  {
+   "versions": {
+    "core": "1.31.0"
+   },
+   "date": "2026-11-11",
+   "note": "A session that needs a browser now gives you the command to enable the browser plugin for its project."
+  },
+  {
+   "versions": {
+    "core": "1.30.0"
+   },
+   "date": "2026-11-11",
+   "note": "The usage meter now reports weighted cost per model for each limit window."
+  },
+  {
+   "versions": {
+    "core": "1.29.0"
+   },
+   "date": "2026-11-11",
+   "note": "The limit meter now records each window's reading and reports how much work one percent buys."
+  },
+  {
+   "versions": {
+    "interjector": "1.26.0"
+   },
+   "date": "2026-11-11",
+   "note": "The reply check now tells an unattended session to keep working."
+  },
+  {
+   "versions": {
+    "core": "1.28.0"
+   },
+   "date": "2026-11-11",
+   "note": "The MCP relay passes each session's folder and session id to a shared server.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.27.0"
+   },
+   "date": "2026-11-11",
+   "note": "`mcp status --candidates` now lists stdio MCP servers that run once per session."
+  },
+  {
+   "versions": {
+    "interjector": "1.25.5"
+   },
+   "date": "2026-11-11",
+   "note": "The health check now lists project and local installs of the core plugin that are older than the user-level one."
+  },
+  {
+   "versions": {
+    "interjector": "1.25.4"
+   },
+   "date": "2026-11-11",
+   "note": "Messages sent with `say` now reach a retired main session's successor and accept short ids and titles."
+  },
+  {
+   "versions": {
+    "core": "1.26.3"
+   },
+   "date": "2026-11-11",
+   "note": "The install-launcher and MCP login-task commands now refuse to run from an Administrator terminal."
+  },
+  {
+   "versions": {
+    "core": "1.26.2",
+    "interjector": "1.25.3"
+   },
+   "date": "2026-11-11",
+   "note": "Folder trust is read the way Claude Code checks it.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "interjector": "1.25.2"
+   },
+   "date": "2026-11-11",
+   "note": "Handoff --retire says an ended background primary had already ended.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.26.1"
+   },
+   "date": "2026-11-11",
+   "note": "Every command Gnomonkit hands you now says what it does and whether it is needed."
+  },
+  {
+   "versions": {
+    "core": "1.26.0"
+   },
+   "date": "2026-11-11",
+   "note": "`gnomonkit ram` now shows the Windows commit charge and warns when it falls below a floor."
+  },
+  {
+   "versions": {
+    "interjector": "1.25.1"
+   },
+   "date": "2026-11-11",
+   "note": "Background main sessions that were typed into are now resumed after a restart."
+  },
+  {
+   "versions": {
+    "core": "1.25.2",
+    "interjector": "1.25.0"
+   },
+   "date": "2026-11-10",
+   "note": "Stopping finished work now also stops retired main sessions, finished helpers stuck on a prompt and idle helpers with no parent."
+  },
+  {
+   "versions": {
+    "core": "1.25.1"
+   },
+   "date": "2026-11-10",
+   "note": "The token-efficiency reference cites Anthropic's cost docs, not an unsourced figure.",
+   "maintenance": true
+  },
+  {
+   "versions": {
+    "core": "1.25.0"
+   },
+   "date": "2026-11-10",
+   "note": "The context watch now checks that a session's self-handoff actually happened."
+  },
+  {
+   "versions": {
+    "supply-chain": "1.0.6"
+   },
+   "date": "2026-11-10",
+   "note": "GitHub repository URLs are recognised by host.",
+   "maintenance": true
+  }
+ ]
+}

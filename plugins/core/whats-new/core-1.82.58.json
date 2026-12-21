@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.58"
+   },
+   "date": "2026-12-20",
+   "note": "Two passages are reworded to state the general rule rather than one setup's example; nothing changes in how Gnomonkit behaves."
+  }
+ ]
+}

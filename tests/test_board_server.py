@@ -118,6 +118,27 @@ def test_actions_become_dispatch_commands(srv):
     assert got[5][1][-2:] == ["--no-work", "started from the board"]
 
 
+def test_new_project_becomes_a_dispatch_command(srv):
+    b = srv["base"] + "/api/new-project"
+    assert call(b, "POST", {"name": "gamma-app", "task": "first screen"}, H)[0] == 200
+    assert call(b, "POST", {"name": "gamma-app", "task": "t", "repo": "someone/gamma-app"}, H)[0] == 200
+    assert call(b, "POST", {"name": "gamma-app", "task": "t", "create_repo": False}, H)[0] == 200
+    got = srv["calls"]
+    assert got[0] == ("dispatch", ["new-project", "gamma-app", "--task", "first screen", "--create-repo"])
+    assert got[1] == ("dispatch", ["new-project", "gamma-app", "--task", "t", "--repo", "someone/gamma-app"])
+    assert got[2] == ("dispatch", ["new-project", "gamma-app", "--task", "t"])
+
+
+def test_a_bad_new_project_request_runs_nothing(srv):
+    b = srv["base"] + "/api/new-project"
+    for body in ({}, {"name": "x"}, {"task": "t"}, {"name": "-x", "task": "t"}, {"name": "../x", "task": "t"},
+                 {"name": "a b", "task": "t"}, {"name": "x", "task": "-t"}, {"name": "x", "task": "t", "repo": "--evil"},
+                 {"name": "x", "task": "t", "repo": "no-slash"}, {"name": "x", "task": "t", "create_repo": "yes"},
+                 {"name": "x", "task": "t", "repo": "a/b", "create_repo": True}):
+        assert call(b, "POST", body, H)[0] == 400, body
+    assert srv["calls"] == []
+
+
 def test_bad_input_is_refused_before_anything_runs(srv):
     b = srv["base"] + "/api/"
     bad = [("stop", {"id": "--force"}), ("stop", {}), ("done", {"ref": "-x"}), ("message", {"session": "s1"}),
@@ -146,14 +167,14 @@ def test_a_failed_action_says_so(srv):
     assert code == 502 and json.loads(body) == {"ok": False, "exit": 2, "output": "refused: grant"}
 
 
-def test_the_token_is_generated_once_and_a_setting_wins(srv, monkeypatch):
+def test_the_token_is_generated_once_and_no_setting_replaces_it(srv, monkeypatch):
     mod = srv["mod"]
+    monkeypatch.setattr(mod.GR, "who", lambda: {"via": "terminal", "anonymous": False})
     t1 = mod.get_token()
     assert len(t1) >= 32 and mod.get_token() == t1 and mod.token_path().read_text(encoding="utf-8") == t1
-    monkeypatch.setenv("GNOMONKIT_DISPATCH_BOARD_TOKEN", "a-chosen-token-123456")
-    assert mod.get_token() == "a-chosen-token-123456"
-    monkeypatch.setenv("GNOMONKIT_DISPATCH_BOARD_TOKEN", "short")        # too short: ignored
+    monkeypatch.setenv("GNOMONKIT_DISPATCH_BOARD_TOKEN", "a-chosen-token-123456")   # a session can set this
     assert mod.get_token() == t1
+    assert mod.token_path().read_text(encoding="utf-8") == t1
 
 
 def test_an_empty_token_is_refused(srv, monkeypatch):
@@ -175,9 +196,16 @@ def test_the_dispatch_command_serves_on_loopback(tmp_path, monkeypatch):
 
     seen = {}
     monkeypatch.setattr(boardserver, "serve", lambda port, run, announce=print: seen.update(port=port, run=run) or 0)
-    assert dispatch.main(["board", "--serve", "--port", "0"]) == 0
+    assert dispatch.main(["board", "--serve", "--worker", "--port", "0"]) == 0
     assert seen["port"] == 0 and seen["run"] is dispatch.board_runner
     assert dispatch.main(["board", "--serve", "--port", "70000"]) == 2
+    # Without --worker the command is the supervisor (interjector/boardsup.py), never the server itself.
+    from interjector import boardsup
+    monkeypatch.setattr(boardserver, "get_token", lambda: "t" * 24)
+    ran = {}
+    monkeypatch.setattr(boardsup, "supervise", lambda port, script, **k: ran.update(port=port) or 0)
+    assert dispatch.main(["board", "--serve", "--port", "0"]) == 0
+    assert ran == {"port": 0}
 
 
 # ---- the cached owner queue (stale-while-revalidate) -------------------------------------------------
@@ -257,9 +285,171 @@ def test_served_board_json_carries_loading_and_answers_fast(monkeypatch, tmp_pat
     st["gate"].clear()                                 # the lookup is slow: the request must not wait for it
     t0 = time.monotonic()
     board = B.collect(hosts=False, queue_cache=c)
-    assert time.monotonic() - t0 < 2.0
+    # the lookup waits up to 5 s on the gate, so the bound stays under that (not the shared 5x widening); the
+    # loading flag and the empty queue below are what prove the request did not wait
+    assert time.monotonic() - t0 < 4.5
     assert board["loading"] is True and board["owner_queue"] == [] and board["queue_error"] is None
     st["gate"].set()
     c.wait()
     assert B.collect(hosts=False, queue_cache=c)["owner_queue"][0]["ref"] == "acme/x#1"
     assert "loading" not in B.collect(hosts=False, queue=False)
+
+
+def test_rotating_the_token_needs_the_current_token_and_replaces_it_everywhere(srv, monkeypatch):
+    import gk_grants as GR
+    mod, b = srv["mod"], srv["base"]
+    mod.token_path().parent.mkdir(parents=True, exist_ok=True)
+    mod.token_path().write_text(TOKEN, encoding="utf-8")
+    assert call(b + "/api/rotate-token", "POST", {}, {"X-Board-Token": "nope"})[0] == 401
+    assert mod.token_path().read_text(encoding="utf-8") == TOKEN
+    code, body = call(b + "/api/rotate-token", "POST", {}, H)
+    new = json.loads(body)["link"].split("token=")[1]
+    assert code == 200 and len(new) >= 32 and new != TOKEN
+    assert mod.token_path().read_text(encoding="utf-8") == new         # the file every reader reads
+    assert GR.board_token() == new
+    assert call(b + "/board.json", headers=H)[0] == 401                  # the old token is dead
+    assert call(b + "/board.json", headers={"X-Board-Token": new})[0] == 200
+    assert srv["calls"] == []                                            # no command ran
+    text = Path(GR.audit_path()).read_text(encoding="utf-8")
+    assert '"rotate-token"' in text and new not in text and TOKEN not in text
+
+
+def _serve_announcements(mod, monkeypatch, owner):
+    class Fake:
+        token = "secret-token-value-123456"
+        server_address = ("127.0.0.1", 4321)
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(mod, "make_server", lambda port, run: Fake())
+    monkeypatch.setattr(mod.GR, "is_owner", lambda *a, **k: owner)
+    said = []
+    mod.serve(0, lambda k, a: (0, ""), announce=said.append)
+    return "\n".join(said)
+
+
+def test_only_the_owner_is_shown_the_link_with_the_token(srv, monkeypatch):
+    mod = srv["mod"]
+    mine = _serve_announcements(mod, monkeypatch, owner=True)
+    assert "?token=secret-token-value-123456" in mine
+    theirs = _serve_announcements(mod, monkeypatch, owner=False)
+    assert "secret-token-value-123456" not in theirs and "?token=" not in theirs
+    assert "127.0.0.1:4321" in theirs and "still works" in theirs
+
+
+def test_every_request_is_checked_against_the_token_file_so_another_servers_rotation_counts(srv):
+    mod, b = srv["mod"], srv["base"]
+    mod.token_path().parent.mkdir(parents=True, exist_ok=True)
+    mod.token_path().write_text(TOKEN, encoding="utf-8")
+    assert call(b + "/board.json", headers=H)[0] == 200
+    other = "another-servers-new-token-0123456789abcdef"
+    mod._write_token(mod.token_path(), other)               # what a second server's rotation does
+    assert call(b + "/board.json", headers=H)[0] == 401     # this server never held `other`, and honours the file
+    assert call(b + "/board.json", headers={"X-Board-Token": other})[0] == 200
+
+
+def test_the_token_file_is_replaced_whole_never_truncated_in_place(srv, monkeypatch):
+    mod = srv["mod"]
+    p = mod.token_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("old-token", encoding="utf-8")
+    seen = []
+    real = os.replace
+
+    def spy(a, b2):
+        seen.append((Path(a).read_text(encoding="utf-8"), Path(a).parent == Path(b2).parent))
+        return real(a, b2)
+
+    monkeypatch.setattr(mod.os, "replace", spy)
+    mod._write_token(p, "new-token")
+    assert seen == [("new-token", True)]                    # written whole in the same folder, then one replace
+    assert p.read_text(encoding="utf-8") == "new-token"
+    assert [x.name for x in p.parent.iterdir() if x.name != p.name] == []
+
+
+def test_the_page_has_a_two_press_rotate_control_that_follows_the_new_link():
+    import interjector.board as BD
+    html = BD.render(dict(BOARD, switches={"log": [], "unseen": 0}), live=TOKEN)
+    assert 'id="rotform"' in html and "Rotate token" in html
+    assert 'post("rotate-token"' in html and "location.replace(j.link)" in html
+    assert 'rf.dataset.ask !== "1"' in html                 # the first press only asks
+
+
+def test_a_missing_token_file_refuses_the_request_unless_the_server_was_built_with_its_own_token(srv):
+    mod, b = srv["mod"], srv["base"]
+    mod.token_path().parent.mkdir(parents=True, exist_ok=True)
+    mod.token_path().write_text(TOKEN, encoding="utf-8")
+    assert call(b + "/board.json", headers=H)[0] == 200
+    new = "rotated-by-another-server-0123456789abcdef"
+    mod._write_token(mod.token_path(), new)
+    mod.token_path().unlink()                                   # the file is unreadable for a moment
+    server = srv["s"]
+    assert call(b + "/board.json", headers=H)[0] == 200         # built with its own token (the tests): may fall back
+    if True:
+        server.explicit = False
+        assert call(b + "/board.json", headers=H)[0] == 401     # the board's own: never the held, maybe stale, token
+
+
+def test_health_json_serves_the_health_check_behind_the_token(srv):
+    from interjector import health as HL
+    HL.save_state({"ran": 1000.0, "every_hours": 4, "orchestrator": {"session": "session_abc123", "name": "hub v1"},
+                   "projects": {"demo": {"folder": "", "limits": {"budget": 150_000, "orchestrator_budget": 150_000,
+                                                                  "compact_at": 170_000, "window": 200_000}}},
+                   "findings": [{"id": "window-close|demo|primary", "kind": "window-close", "project": "demo",
+                                 "text": "demo: too close", "item": "health:window-close|demo|primary",
+                                 "recommended": {"setting": "autoCompactWindow", "value": 200_000}}],
+                   "changes": []})
+    assert call(srv["base"] + "/health.json")[0] == 401
+    code, body = call(srv["base"] + "/health.json", headers=H)
+    data = json.loads(body)
+    assert code == 200 and data["schema"] == 1 and data["ok"] is False and data["ran_at"] == 1000.0
+    assert data["limits"]["demo"]["handoff_budget_tokens"] == 150_000
+    (rec,) = data["recommendations"]
+    assert rec["from"] == 170_000 and rec["to"] == 200_000 and rec["setting"] == "autoCompactWindow"
+    assert rec["answer"] == {"session": "session_abc123", "item": "health:window-close|demo|primary",
+                             "approve": "approve", "decline": "decline"}
+    # the answer goes through the existing answer action, to the orchestrator's queue, like any other
+    code, _ = call(srv["base"] + "/api/answer", "POST", {"session": rec["answer"]["session"],
+                                                         "item": rec["answer"]["item"], "answer": "approve"}, H)
+    assert code == 200 and srv["calls"][-1][1][:2] == ["answers", "add"]
+
+
+def test_rerun_runs_cores_queue_rerun_detached_and_is_audited(srv, monkeypatch):
+    logged = []
+    monkeypatch.setattr(srv["mod"].GR, "audit_append", lambda e: logged.append(e))
+    b = srv["base"] + "/api/rerun"
+    st, body = call(b, "POST", {"id": 12}, H)
+    assert st == 200 and json.loads(body)["ok"] is True
+    assert call(b, "POST", {"id": "13"}, H)[0] == 200        # the page posts the id as text
+    assert srv["calls"] == [("core", ["queue", "rerun", "12", "--detach"]),
+                            ("core", ["queue", "rerun", "13", "--detach"])]
+    assert logged[0]["action"] == "rerun" and logged[0]["args"] == ["queue", "rerun", "12", "--detach"]
+    assert TOKEN not in json.dumps(logged)
+
+
+def test_rerun_refuses_anything_but_a_job_number(srv):
+    b = srv["base"] + "/api/rerun"
+    for body in ({}, {"id": "--force"}, {"id": "-3"}, {"id": 0}, {"id": True}, {"id": 1.5}, {"id": "12 13"},
+                 {"id": [12]}, {"id": "1" * 12}):
+        assert call(b, "POST", body, H)[0] == 400, body
+    assert srv["calls"] == []
+
+
+def test_a_refused_rerun_returns_cores_reason(srv):
+    srv["s"].run = lambda kind, argv: (1, "job #12 cannot be run again: it was run again since, as #14")
+    st, body = call(srv["base"] + "/api/rerun", "POST", {"id": 12}, H)
+    assert st == 502 and "run again since" in json.loads(body)["output"]
+
+
+def test_the_page_offers_run_again_only_where_the_stop_lets_it():
+    from interjector import board as B
+    rows = [{"id": 5, "label": "tests", "project": "proj", "outcome": "failed", "rerun": True, "why": ""},
+            {"id": 6, "label": "build", "project": "proj", "outcome": "stopped", "rerun": False,
+             "why": "stopped for plan usage; the stop still holds"}]
+    page = B._reruns_block(rows)
+    assert 'data-act="rerun" data-id="5"' in page and 'data-id="6"' not in page and "stop still holds" in page
+    assert B._reruns_block([]) == ""

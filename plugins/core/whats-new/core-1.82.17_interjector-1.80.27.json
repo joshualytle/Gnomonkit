@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.17",
+    "interjector": "1.80.27"
+   },
+   "date": "2026-12-14",
+   "note": "During game mode the release check no longer uses a local model on the GPU, and the memory watch unloads any local model that loads again while you play."
+  }
+ ]
+}

@@ -242,7 +242,8 @@ def test_list_shows_which_sessions_a_host_revived_and_which_it_could_not(hosts):
 def test_revive_status_reads_the_last_run(env):
     rc, out, err = env["run"]("revive", "--status", "--json")
     assert rc == 0, err
-    assert json.loads(out) == {"ran": None, "summary": "", "rows": []}
+    assert json.loads(out) == {"ran": None, "summary": "", "rows": [], "restart": {}, "primaries": {},
+                               "primary_skips": [], "not_resumed": []}
     rc, out, err = env["run"]("revive", "--status")
     assert rc == 0 and "has not run" in out
     (env["home"] / "dispatch").mkdir(exist_ok=True)
@@ -311,6 +312,7 @@ def test_install_and_uninstall_a_systemd_unit(dispatch_module, monkeypatch, tmp_
     monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     ran = []
+    monkeypatch.setattr(dispatch_module, "scheduler_refusal", lambda: "")     # the runner is faked below
     monkeypatch.setattr(dispatch_module, "_run_quiet", lambda cmd: (ran.append(cmd), (0, ""))[1])
     assert dispatch_module.install_revive(False, platform="linux") == 0
     unit = tmp_path / "cfg" / "systemd" / "user" / RV.UNIT_NAME
@@ -323,6 +325,7 @@ def test_install_and_uninstall_a_systemd_unit(dispatch_module, monkeypatch, tmp_
 def test_a_failing_enable_is_reported(dispatch_module, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("GNOMONKIT_HOME", str(tmp_path / "gk"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setattr(dispatch_module, "scheduler_refusal", lambda: "")     # the runner is faked below
     monkeypatch.setattr(dispatch_module, "_run_quiet", lambda cmd: (1, "no bus"))
     assert dispatch_module.install_revive(False, platform="linux") == 1
     assert "no bus" in capsys.readouterr().err

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.19",
+    "interjector": "1.80.28"
+   },
+   "date": "2026-12-14",
+   "note": "After a restart, every session that was running comes back, busy ones and subs included, and any session left ended is named with why."
+  }
+ ]
+}

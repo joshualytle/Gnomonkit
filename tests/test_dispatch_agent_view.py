@@ -79,12 +79,17 @@ def test_board_is_one_screen_of_what_needs_the_owner(board_env):
 
 def test_board_json_is_always_the_documented_shape(board_env):
     """`board --json` and `board --json --html` print the same board.collect() keys (the shape in
-    docs/WHAT-NEEDS-YOU.md), not the text board's summary; /board.json serves the same."""
+    docs/WHAT-NEEDS-YOU.md), not the text board's summary; /board.json serves the same. Since
+    interjector 1.80.43 the shape carries `projects[]` (pick-list rows), which is not the summary's
+    `projects` (sessions grouped per project, next to `totals`)."""
     rc, out, err = board_env["run"]("board", "--json")
     assert rc == 0, err
     data = json.loads(out)
-    assert {"generated", "error", "counts", "sessions", "hidden", "hosts", "owner_queue", "open_work"} <= set(data)
-    assert "projects" not in data
+    assert {"generated", "error", "counts", "sessions", "hidden", "hosts", "owner_queue", "open_work",
+            "projects"} <= set(data)
+    assert "totals" not in data                                  # not the text board's summary
+    assert isinstance(data["projects"], list)
+    assert all(set(p) == {"name", "folder", "repo", "has_primary", "paused"} for p in data["projects"])
     rc, out2, err = board_env["run"]("board", "--json", "--html")
     assert rc == 0, err
     assert set(json.loads(out2)) == set(data)
@@ -250,10 +255,10 @@ def test_a_handoff_names_the_retired_primarys_title_to_ignore(env):
     assert rc == 0, err
     plan = json.loads(out)
     assert plan["name"] == "demo-repo:main-v2" and plan["title"] == "★ demo-repo v2"
-    assert '"demo-repo:main-v1"' in plan["retired_title"] and "/rename demo-repo v1 (old)" in plan["retired_title"]
+    assert '"demo-repo:main-v1"' in plan["retired_title"] and "/rename demo-repo v1 (retired)" in plan["retired_title"]
     brief = Path(plan["brief"]).read_text(encoding="utf-8")
     assert "## Your title on the phone" in brief and '"demo-repo:main-v1"' in brief and '"★ demo-repo v2"' in brief
-    assert '`/rename demo-repo v1 (old)`' in brief or '/rename demo-repo v1 (old)' in brief
+    assert '`/rename demo-repo v1 (retired)`' in brief or '/rename demo-repo v1 (retired)' in brief
 
 
 def test_naming_shows_the_phone_titles(env):
@@ -268,4 +273,39 @@ def test_phone_title_carries_the_primarys_version():
     assert R.phone_title(R.PRIMARY, "/x/demo-repo", "release", "demo-repo:release") == "★ demo-repo"
     assert R.phone_title(R.PRIMARY, "/x/demo-repo", "release") == "★ demo-repo"
     assert R.phone_title(R.SUB, "/x/demo-repo", "fix", "sub:main-v12/fix") == "demo-repo › fix"
-    assert R.old_title("★ demo-repo v1") == "demo-repo v1 (old)" and R.old_title("") == "(old)"
+    assert R.old_title("★ demo-repo v1") == "demo-repo v1 (retired)" and R.old_title("") == "(retired)"
+
+
+def test_next_primary_name_is_always_numbered():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "dispatch_mod", Path(__file__).resolve().parents[1] / "plugins/interjector/skills/session-dispatch/dispatch.py")
+    D = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(D)
+    proj = Path("/x/demo-repo")
+    assert D.next_primary_name(proj, "demo-repo:main-v1") == "demo-repo:main-v2"
+    assert D.next_primary_name(proj, "demo-repo:main-v9") == "demo-repo:main-v10"
+    for retiring in ("demo-repo:fix-login", "ad-hoc title"):              # task-named, foreign
+        assert D.next_primary_name(proj, retiring) == "demo-repo:main-v2"
+    assert D.next_primary_name(proj, None) == D.next_primary_name(proj, "") == "demo-repo:main-v1"
+
+
+def test_a_handoff_from_a_task_named_primary_is_numbered(env):
+    tab = {"kind": "interactive", "startedAt": 1, "sessionId": "44444444-0000-4000-8000-000000000002",
+           "name": "demo-repo:fix-login", "cwd": str(env["demo"]), "pid": 78, "status": "idle"}
+    env["agents"]([tab])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--text", "State: half done. Next: finish.", "--retire",
+                              tab["sessionId"], "--json")
+    assert rc == 0, err
+    plan = json.loads(out)
+    assert plan["name"] == "demo-repo:main-v2" and plan["title"] == "★ demo-repo v2"
+
+
+def test_retired_primary_title_is_renamed_retired_without_the_mark():
+    from interjector import roles as R
+    assert R.old_title("★ demo-repo v3") == "demo-repo v3 (retired)"
+    assert R.old_title("demo-repo v3 (retired)") == "demo-repo v3 (retired)"      # not renamed twice
+    assert R.old_title("demo-repo v3 (old)") == "demo-repo v3 (old)"
+    assert not R.has_mark(R.old_title("★ demo-repo"))
+    assert R.phone_title(R.SUB, "/x/demo-repo", "fix-login") == "demo-repo › fix-login"

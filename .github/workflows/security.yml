@@ -1,4 +1,5 @@
 # Standing vulnerability check: a weekly dependency audit on every copy of the repository, and CodeQL
+# Why this runs on CI: a weekly dependency audit and code scanning catch advisories published after a merge, with no machine awake.
 # code scanning where GitHub offers it for free (a public repository).
 #
 # Every pull request already gets the dependency audit and gitleaks in gates.yml; this workflow adds
@@ -8,8 +9,9 @@
 # CodeQL runs only when the repository is public. On a private repository code scanning needs a paid
 # GitHub Code Security licence, and the upload would fail; the dependency audit still runs there.
 # Results land under the repository's Security tab (Code scanning), so they need no secret and no
-# repository setting beyond what a public repository has by default. Like gates.yml it keeps to
-# GitHub-hosted Linux, short timeouts and one job per check.
+# repository setting beyond what a public repository has by default. Like gates.yml it keeps to short
+# timeouts and one job per check. The audit takes gates.yml's runner choice; CodeQL runs only on the
+# public repository and stays on GitHub-hosted Linux there, where it is free.
 name: security
 
 on:
@@ -33,33 +35,39 @@ jobs:
   # the schedule (and by hand) only.
   dependency-audit:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    # The runner choice of gates.yml (see its header): CI_RUNNER_LINUX when set, hosted on a public
+    # repository, and on a private one without the variable an empty value that fails before any runner.
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: pip-audit (pinned CI packages)
         run: |
-          python3 -m pip install --quiet --user --disable-pip-version-check pip-audit==2.10.1
-          python3 -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
+          export TMPDIR="$RUNNER_TEMP"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check pip-audit==2.10.1
+          "$RUNNER_TEMP/venv/bin/python" -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
 
   codeql:
     if: github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # Public repository only, so always GitHub-hosted (free there), never CI_RUNNER_LINUX.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: python, actions
           build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
 
-      - uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

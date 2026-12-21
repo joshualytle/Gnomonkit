@@ -45,9 +45,17 @@ def build_parser() -> tuple:
 
 
 def main(argv=None) -> int:
+    hooks = os.path.join(HERE, "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    import gk_grants as G  # noqa: E402
+    G.settle_proof()          # first: no child of this process inherits the board's proof
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="backslashreplace")
+            if stream.isatty():
+                stream.reconfigure(errors="backslashreplace")
+            else:   # a pipe or file: write UTF-8, never the ANSI code page
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
     ap, broken = build_parser()

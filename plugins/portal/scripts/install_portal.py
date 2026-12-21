@@ -746,6 +746,9 @@ def execute(steps: list, dry_run: bool, runner=subprocess.run, out=print, probe=
     probe = probe or probe_port
     wait = wait or wait_portal
     failed = 0
+    if not dry_run and runner is subprocess.run and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GK_UNDER_TEST")):
+        out("nothing was changed: a test run may not change the real scheduler or services")
+        return 1
     for s in steps:
         if s.kind == "note":
             out("note: " + s.desc)

@@ -26,6 +26,8 @@ the access the task needs.
 | `destructive_interlock` | an enumerated list of irreversible shell commands, until what they destroy has been listed | open on unreadable input, closed once a command matches (it blocks even when its lesson search fails) |
 | `heredoc_guard` | a Bash heredoc carrying a backslash or triple quote, which the tool-call path mangles | open |
 | `sync_guard` | writes into the sync gate's files, and merges that would approve a held plugin update | closed for those, open for everything else |
+| `op_token_guard`, `gnomonkit tokens` | an `op` call in a session without the 1Password service account token (the variable name is `op_var` in `token-access.toml`, which only the user sets); and which projects' sessions may use which stored token through `tokens run`: default deny, the list and its owner commands are the user's, kept from agents like the grants file. `tokens run` masks the value in the command's output, but a command that transforms it (encodes, splits) defeats the mask: the list is the control, not the mask | open (off until the user names the variable or allows a token) |
+| `ci_guard` | CI-runner jobs, runner starts and workflow runs outside the projects the user allows (`delivery.ci_runner_projects`, or approved with `gnomonkit ci allow`); an agent can only request one, and can't change either list or answer its own request | open (off while the list is empty) |
 | `grants_guard` | an agent changing who may start or steer its sessions or which folders are trusted, and starting, stopping or messaging another session the grants don't allow | closed for the protected files and session commands |
 
 Two other core hooks can stop something, for workflow rather than safety: `usage_allocation` refuses a
@@ -45,7 +47,12 @@ The interlock's scope is an explicit list (`DESTRUCTIVE` in
 `plugins/core/hooks/destructive_interlock.py`): pool and filesystem wipes, raw disk writes, volume,
 namespace and database drops, restores over a live database, recursive deletes, force pushes, bucket
 and branch deletes, `git reset --hard` and `git clean -f`, Docker volume removal, and `terraform` or
-`tofu destroy`. It is a list on purpose. A guard that blocks every `rm` trains people to dismiss
+`tofu destroy`. A forced branch delete passes when git shows it loses no commit (each one is on a
+remote-tracking branch or has an equivalent patch on the remote's default branch). A hard reset passes when
+git shows it loses nothing: no uncommitted change to a tracked file, nothing outside git where the target puts
+a file, and every commit of HEAD still reachable from the target, another branch or a remote-tracking branch;
+only a plain reset, with nothing before it but `cd` into an absolute (or `./`) folder joined by `&&`, is read.
+It is a list on purpose. A guard that blocks every `rm` trains people to dismiss
 it, and a dismissed guard protects nothing.
 
 Each listed action is matched however it is commonly spelled: bundled or separate flags, long flags,

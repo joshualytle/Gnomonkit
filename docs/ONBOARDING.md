@@ -27,15 +27,18 @@ environment".
 The interjector's session dispatch lets a Claude session start, hand off to, message or stop other
 sessions. Two different permissions decide whether it may, and you answer each yourself:
 
-1. **Orchestration grants (Gnomonkit): may a session in one project act in another?** Default deny:
-   until you grant it, every such request from a session is refused. Set them in a terminal with
-   `gnomonkit setup security` (see [Orchestration grants](#orchestration-grants) below).
+1. **Orchestration grants (Gnomonkit): may a session in one project act in another?** With a
+   projects root known, Gnomonkit's default lets sessions act anywhere under that root (every allow
+   says it came from the default); with no root known, such requests are refused. Approve or tighten
+   the default in a terminal with `gnomonkit setup security` (see
+   [Orchestration grants](#orchestration-grants) below).
 2. **Folder trust (Claude Code): may Claude run in that folder at all?** Claude Code asks the first
    time you run `claude` in a folder **from a terminal**, and `claude --bg` refuses a folder that was
    never trusted there. The IDE extensions and the desktop app don't record that answer, so a folder
    you work in every day can still be untrusted. Trust is per repository: Claude Code keys it on the
    git repository root, and trusting the folder above a repository covers plain subfolders, not the
-   repositories inside it. Two ways to answer:
+   repositories inside it. It looks the entry up by the folder's real path letter for letter, so an
+   entry spelled another way (`c:/` for `C:/`, backslashes) does not count. Two ways to answer:
 
    - **By level, per root (Gnomonkit).** In `gnomonkit setup security`, give each folder that holds
      projects a level: `trusted`, `per-project` or `never` (see
@@ -70,6 +73,19 @@ claude plugin update core@gnomonkit
 session. `/reload-plugins` works in every client. A few things load only when a session starts,
 such as the skill map; restart the session for those.
 
+**What is new.** The first session you start after an update tells you, once, what changed: the old
+and new versions, anything that needs your attention first (a behaviour change, something now
+refused, a step you must take), then the other notes grouped by release, a few lines at most with
+`gnomonkit whats-new` for the full list. You see it once per version across all your projects and
+sessions (two sessions starting together still show it once), never on a fresh install (setup covers
+that), and never in sessions nobody watches (dispatched sub-sessions, cloud sessions); your own next
+session shows it instead. When the update adds a setting that needs your choice, Claude asks it in the
+same session, the way setup does, so you never edit a file for it. Sessions that were already open keep
+the old version until `/reload-plugins` (or reopening the tab in VS Code), and the notice says so.
+`gnomonkit profile set notices.whats_new=attention` shows only what needs your attention and the new
+questions; `=off` turns it off (versions are still recorded, so turning it on later replays nothing).
+`gnomonkit whats-new --all` lists every note; `--since <version>` the notes after a version.
+
 To take updates only when they are signed by a key you approved, and review anything else before it
 runs, put the marketplace under the sync gate: `gnomonkit sync adopt gnomonkit`. See
 [SYNC.md](SYNC.md). A gated update that is held says *update held for review* instead, with no
@@ -97,8 +113,11 @@ From a POSIX shell such as Git Bash you can also pipe values in:
 echo '{"context_budget": "300000"}' | claude plugin configure core@gnomonkit --values-stdin
 ```
 
-Requires Python 3 on the PATH, as `python3` or `python`. The hooks use only the standard library. On
-Windows, hooks run in Git Bash: install Git for Windows if it isn't there. See
+Requires Python 3 on the PATH, as `python3` or `python`. The hooks use only the standard library.
+Without Python, Claude Code shows a hook error saying "Python 3 was not found" and no Gnomonkit check runs:
+install Python 3, put it on the PATH and restart Claude Code. On
+Windows, hooks run in Git Bash: install Git for Windows if it isn't there. Nothing in setup needs the
+network. See
 [how the hooks start Python](../plugins/core/README.md#how-the-hooks-start-python).
 
 ### First-run setup
@@ -132,6 +151,23 @@ The setup:
    not say which it is, the built-in local history index is the default and MemPalace isn't
    mentioned. See [PROFILES.md](PROFILES.md#the-memory-backend).
 5. Offers to install the `gnomonkit` launcher (below) and records that setup is done.
+
+Each answer is saved as you give it and each finished step is recorded (`gnomonkit setup progress`), so
+a setup that stops part way loses nothing: the next session start offers to carry on from the next
+step (twice, then one line), and `gnomonkit setup status` says where it stopped. Running it again shows
+your current answers as the defaults and changes only what you change. `gnomonkit setup coverage` lists
+every setting and where setup covers it: asked, asked in your own terminal, advanced (works at its
+default), set by an environment variable, or not read yet ([PREFERENCES.md](PREFERENCES.md#onboarding-coverage)).
+
+What differs by platform and client: on Windows hooks run in Git Bash and the advanced set includes
+`queue.hidden_desktop` (where queued jobs' windows run); macOS and Linux use `python3`. The IDE
+extensions and the desktop app have no `/plugin` or `/reload-plugins` (use `claude plugin configure`
+in a terminal, and reopen a tab to load an update). On the phone (Remote Control) nothing can be typed
+in a terminal, so the terminal-only steps (the security settings, the launcher's PATH line) are left
+for you as a command to run at the desk.
+
+If `profile set` says your profile can't be read (a hand edit broke it), it writes nothing and names
+the file: fix the line, or move the file aside, and run it again.
 
 Whether the machine is personal or work is asked once per machine, with the machine questions at the
 session start (so a second machine is asked even when your personal profile came from the first), and
@@ -188,8 +224,9 @@ when run from Git Bash, run it from PowerShell or Windows Terminal.
 
 ### Set it all up in one sitting
 
-A fresh install refuses every cross-project start, hand-off and stop, because nothing is granted yet.
-Answering those refusals one at a time costs a `grants add` per project. Do it once instead, at the
+A fresh install with a known projects root already lets sessions act anywhere under it (the default
+grant); without one, every cross-project start, hand-off and stop is refused. To tighten the default,
+or to avoid answering refusals one project at a time, do it once instead, at the
 desk, in a terminal (PowerShell or Windows Terminal on Windows):
 
 1. `gnomonkit setup security`.
@@ -201,7 +238,21 @@ desk, in a terminal (PowerShell or Windows Terminal on Windows):
 4. `gnomonkit trust sync` once, to trust the repositories already under the root.
 
 After that no per-project grant or trust prompt is left, and a session that starts new work in
-another of your projects is not refused. If `gnomonkit` is not found, see
+another of your projects is not refused.
+
+**New projects from your phone.** For a project you create or clone later to need no terminal at all,
+the steps above must include, once:
+
+- in step 2, `auto` on, and `owners` listing the accounts and organisations your new repositories'
+  `origin` remotes belong to (or `local_only` on, for repositories with no remote yet);
+- in step 2, `auto_depth` 2 or more if you keep projects in group folders (`<root>/<group>/<repo>`);
+- in step 3, a grant that lets the session you orchestrate from start sessions in `*` (or in every
+  project under the root), not a list of today's projects.
+
+Then a session started from your phone in a new repository under that root is trusted by session
+dispatch as it starts, as the session-start hook would do, and the start goes through. Anything
+outside those settings (another owner, a deeper folder, a `per-project` root) is still refused with
+the reason, and only a terminal step changes that. If `gnomonkit` is not found, see
 [the `gnomonkit` command](#first-run-setup) for `install-launcher`.
 
 Once `install-launcher` has run and its folder is on PATH, a refusal prints plain `gnomonkit ...`,
@@ -238,11 +289,18 @@ agents = ["claude"]
   requesting session's own project and `*` means anywhere. Paths are compared after `~`, `..` and
   symlinks are resolved, with one separator, ignoring case on Windows. A session's project is the
   git repository it is in (the top level), else its folder.
-- **Default deny.** No file, a file that can't be read or has a problem, an unknown `version`, or no
-  matching grant: refused. A refusal says why, shows the grant that would allow it and the command
-  that adds it. Claude gives you that command; it never runs it.
-- **Agents.** `claude` is the only one checked today. Other names are accepted and ignored until
-  supported.
+- **Default grant, then deny.** No file and a known projects root (`GNOMONKIT_PROJECTS_ROOT`, the
+  plugin option, or the profile's `projects.root`; never a drive root, your home or a missing folder):
+  Gnomonkit's default grant, `<root>/**` to `<root>/**` for every action, and each allow says it came
+  from that default. A file with only `version = 1` is your choice of "none" and refuses everything.
+  A file that can't be read or has a problem, an unknown `version`, no root, or no matching grant:
+  refused. A refusal says why, shows the grant that would allow it and the command that adds it.
+  Claude gives you that command; it never runs it.
+- **Agents.** Who a grant is for. `claude` is every Claude Code session and the default.
+  `assistant` is an assistant runtime that asks `gnomonkit grants check --agent assistant` before it
+  starts or messages a session; give it its own grant (`grants add ... --agents assistant`, or the
+  agents field on the board). A grant for one never covers the other, and the default grant is for
+  `claude` only. Other names are accepted and refused until supported.
 - **Commands.** `gnomonkit grants list` shows the grants, numbered, and any problem with the file;
   `grants check --from DIR --to DIR --action A` says whether something would be allowed; `grants add
   --from P --to P --actions a,b` and `grants remove N` change the file; `grants deny-rules` prints the
@@ -266,8 +324,11 @@ Checked on every call, by code:
   means a refusal.
 - **The grants file and folder trust.** The same hook blocks a tool call that writes the grants file
   (by any path, including relative paths, symlinks and links), names it or `~/.claude.json` in a
-  shell command (reads included; `gnomonkit grants list` shows the grants), or runs a `gnomonkit`
-  command that changes them. It also blocks a command that sets or clears the variables the check
+  shell command that could change them, or runs a `gnomonkit` command that changes them. A command
+  line that provably only reads or lists (`ls`, `find` without `-exec`, `cat`, `head`, `grep`,
+  `Get-Content` and the like, with no redirection to a file) goes through, except that the grants
+  file's contents are read with `gnomonkit grants list`. Any `gnomonkit` command with `--help` is
+  allowed. It also blocks a command that sets or clears the variables the check
   reads to tell which session is asking (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`) or
   where the grants file is (`GNOMONKIT_HOME`).
 - **Changing the grants needs you.** `grants add`, `grants remove` and `setup security` run only at a
@@ -303,6 +364,23 @@ command that builds a name or a command at run time can still get past it, and a
 unchecked if Python can't start or the hook times out. The guard stops the plain cases (a mistaken
 edit, an injected "add a grant" instruction, a session started straight from the shell); the
 terminal rule makes a deliberate change need you; the audit log shows what happened.
+
+### Every check Gnomonkit adds
+
+Gnomonkit adds a few checks on top of Claude Code that can refuse a command or hold a turn. Every
+refusal names Gnomonkit and says how to switch that check off, so you can tell them apart from Claude
+Code's own permission prompts.
+
+- `gnomonkit blocks` lists each check in plain words: what it stops, why, and its level now.
+- `gnomonkit blocks setup` (terminal only; `gnomonkit setup security` runs it too) asks, for each
+  check that has a switch, whether to **keep** it, **loosen** it (it warns instead of blocking) or
+  turn it **off**. The answers go in your profile (`blocks.*`, `work.approval_watch`).
+- The checks that guard your own permissions have no switch, because an agent could switch them off
+  for itself; `gnomonkit blocks` says, for each, how you change it yourself.
+- `profile set blocks.*` refuses to run outside a terminal, so an agent can't switch a check off for
+  you.
+
+The README's list of checks that can block is tested against the same registry, so it can't drift.
 
 ### Before Claude runs work unattended
 
@@ -340,6 +418,7 @@ asks for them after the grants:
 root = "<projects folder>"
 level = "trusted"            # trusted | per-project | never
 auto = true                  # trust new repositories found directly under it at session start
+auto_depth = 1               # 2: also <root>/<group>/<repo>; up to 6 (optional, default 1)
 owners = ["<your GitHub account>", "<your organisation>"]
 local_only = false           # also trust repositories with no remote
 
@@ -362,10 +441,26 @@ level = "never"
   (it qualifies and `trust sync` would trust it), or not trusted and why, then the folders Claude Code
   trusts that no root covers, so no level applies to them. It only reads. The portal's Trust tab shows
   the same on a loopback portal ([PORTAL.md](PORTAL.md)).
-- **`gnomonkit trust sync`** (terminal only, and you type the word shown) lists the repositories one
-  level under each `trusted` root that qualify and aren't trusted yet, says why each qualifies, and
-  marks them trusted. `--depth N` looks further down, which also finds repositories inside other
-  repositories: each needs its own entry. It never touches a `per-project` or `never` root. Each one
+- **`gnomonkit trust monitor`** is the folder permissions monitor: every project the dispatcher knows
+  (and every repository under your `trusted` and `per-project` roots and the projects root) where a
+  session cannot start, or the orchestrator cannot steer one, because a permission is missing, with what
+  waits behind it and the one fix. A gap with open work behind it is broken and comes back every day,
+  with its age, in the orchestrator's poll and at the top of the board until it is fixed; the rest are
+  shown once. It changes nothing. A folder you leave untrusted on purpose (a third-party checkout, an
+  SDK) you mark once with **`gnomonkit trust ignore <folder>`** (your switch: the word shown at a
+  terminal; `--undo` takes the mark off). `dispatch.trust_monitor = false` stops the poll running it.
+- **`gnomonkit login status`** says when your Claude sign-in can end (Claude Code gives a range of two
+  dates; the earlier one counts), the days left, the last lapse, and any session the orchestrator's poll
+  saw signed out. Claude Code warns about the end only when you start a session by hand; the poll warns
+  you every day from `dispatch.login_warn_days` (7) before it, urgent from `dispatch.login_urgent_days`
+  (2), on the board, in your owner queue and through your alert command, with numbered steps: `/login`
+  in any session or `claude auth login` in a terminal. If it lapses anyway, sign in and the orchestrator
+  wakes every session it stopped, with one message each, and reports how many are verified awake.
+- **`gnomonkit trust sync`** (terminal only, and you type the word shown) lists the repositories up
+  to three plain folders under each `trusted` root (so `<root>/group/repo` too) that qualify and aren't
+  trusted yet, says why each qualifies, and marks them trusted under the key Claude Code looks up.
+  `--depth N` looks N levels down and inside repositories too, which finds repositories nested in
+  other repositories: each needs its own entry. It never touches a `per-project` or `never` root. Each one
   is checked again once you have typed the word: a folder swapped for a link or junction in the
   meantime, or a repository that no longer qualifies, is left alone and listed as not trusted.
 - **At session start**, with `auto = true`, a core hook does the same for new repositories directly
@@ -373,9 +468,21 @@ level = "never"
   skips a root whose folder hasn't changed since its last look and never blocks a session. Everything
   it does, the write included, fits in about five seconds; what it didn't reach waits for the next
   start. If Claude Code rewrote its file and dropped a key Gnomonkit had set, the next start puts it
-  back, for a repository directly under an `auto` root at the path it trusted (one trusted with
+  back, for a repository within an `auto` root's reach at the path it trusted (one trusted with
   `trust sync --depth` deeper down, or a folder that has become a link, is left to `trust sync`).
   `GNOMONKIT_TRUST_AUTO=off` turns the hook off.
+- **`auto_depth`** says how far down `auto` reaches. The default, 1, is repositories directly under the
+  root. 2 also covers a repository inside one plain folder there (`<root>/<group>/<repo>`), for group
+  folders that hold several projects; up to 6. It goes only through plain folders: never into hidden
+  folders, `node_modules` and the like, or a repository. It changes nothing about `trust sync`, which
+  has its own `--depth`.
+- **When session dispatch starts a session** (spawn or hand-off) in a repository Claude Code does not
+  trust yet, it runs the same hook for that one repository first, so your `auto` setting applies
+  without waiting for a session to start there. Same checks, the same writer, an audit line by
+  `dispatch` for every decision, trusted or not; `--dry-run` says what it would do and writes nothing.
+  It only ever does what the hook would do at the next session start: with `auto` off, under a
+  `per-project` or `never` root, beyond `auto_depth`, or for an owner you didn't list, the start is
+  refused with the reason, as before. `GNOMONKIT_TRUST_AUTO=off` turns this off too.
 - **What is written.** Only `projects["<repository root>"].hasTrustDialogAccepted = true` in Claude
   Code's `~/.claude.json` (`CLAUDE_CONFIG_DIR` moves it); every other byte of the file stays as it
   was. Before writing, Gnomonkit checks that the file is JSON whose `projects` is an object (anything
@@ -383,7 +490,8 @@ level = "never"
   again just before swapping in the new one and writes nothing if it changed, and reads it back
   afterwards. Every change goes to `~/.gnomonkit/trust/audit.jsonl`. The guard keeps agents out of
   `~/.gnomonkit/trust/` (the list of repositories Gnomonkit trusted, which the hook puts back, the
-  backups and the log) as it does out of the grants file.
+  backups and the log) as it does out of the grants file. Changes to the owner's week picks are logged
+  the same way, to `~/.gnomonkit/work/audit.jsonl` (docs/ROADMAP.md).
 - **Checking it against a real session.** The tests use made-up files. To see Claude Code itself
   accept a repository Gnomonkit trusted, run `python tests/manual/trust_real_session.py --dry-run` from
   a Gnomonkit checkout to read the steps, then `--real` in a terminal: it trusts a throwaway repository

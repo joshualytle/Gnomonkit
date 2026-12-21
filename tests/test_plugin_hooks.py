@@ -65,8 +65,11 @@ except OSError as e:
  ev=='SessionStart' and print('Gnomonkit: Python cannot open %s (%s), so this hook is skipped. Allow the plugin cache folder in your application control.'%(s,e))
  sys.exit(0)
 runpy.run_path(s,run_name='__main__')"""
+NO_PYTHON = ("Gnomonkit: Python 3 was not found (as python3 or python), so its hooks are off and none of its "
+             "checks run. Install Python 3, make sure it is on the PATH, then restart Claude Code.")
 HOOK_PY = ('case "$OSTYPE" in msys*|cygwin*) py=python;; *) command -v python3 >/dev/null 2>&1 '
-           '&& py=python3 || py=python;; esac; exec "$py" -c "' + LOADER + '" ')
+           '&& py=python3 || py=python;; esac; command -v "$py" >/dev/null 2>&1 || { echo \'' + NO_PYTHON
+           + '\' >&2; exit 1; }; exec "$py" -c "' + LOADER + '" ')
 
 
 def _hook_commands():
@@ -141,6 +144,22 @@ def test_portable_hook_form_picks_one_interpreter_and_keeps_exit_code(tmp_path):
             assert r.returncode == 2, (have, ostype, r.returncode, r.stderr)
             assert log.read_text().split() == [want], (have, ostype, log.read_text())
     assert n >= 2
+
+
+def test_no_python_says_so_and_never_blocks(tmp_path):
+    """With neither python3 nor python on PATH the hook writes the plain reason to stderr and exits 1: a
+    non-blocking hook error Claude Code shows the user on every event, instead of a bare exit 127 whose
+    'command not found' says nothing about what to do. Never 2, which would block the tool call."""
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no sh on PATH")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    cmd = HOOK_PY + '"${CLAUDE_PLUGIN_ROOT}/hooks/h.py"'
+    for ostype in ("linux-gnu", "msys"):
+        r = _sh_run(sh, cmd, {"PATH": _sh_path(empty), "CLAUDE_PLUGIN_ROOT": tmp_path.as_posix(), "OSTYPE": ostype})
+        assert r.returncode == 1, (ostype, r.returncode, r.stderr)
+        assert r.stderr.strip() == NO_PYTHON and r.stdout == "", (ostype, r.stdout, r.stderr)
 
 
 def _run_loader(script, event="PreToolUse"):
@@ -278,7 +297,10 @@ def test_router_asks_for_the_load_and_never_approves_the_call(plugin, tmp_path):
     hso = json.loads(out)["hookSpecificOutput"]
     assert "permissionDecision" not in hso
     assert "skill: %s:%s" % (plugin, rule["skill"]) in hso["additionalContext"]
-    assert "Skill tool" in hso["additionalContext"]
+    # #965: the one-line rule, without a load order or the trigger quote
+    assert "Skill tool" not in hso["additionalContext"]
+    assert "stated trigger" not in hso["additionalContext"]
+    assert " ".join(rule["say"].split()) in hso["additionalContext"]
 
 
 def _router_fire(plugin, tmp_path, overrides, sub=""):

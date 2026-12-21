@@ -43,6 +43,8 @@ def _copy_core(tmp_path):
     shutil.copy(os.path.join(CORE, ".claude-plugin", "plugin.json"), dst / ".claude-plugin" / "plugin.json")
     shutil.copytree(os.path.join(CORE, "gnomonkit_cmds"), dst / "gnomonkit_cmds",
                     ignore=shutil.ignore_patterns("__pycache__"))
+    (dst / "hooks").mkdir()                                        # the entry point settles the caller from here
+    shutil.copy(os.path.join(CORE, "hooks", "gk_grants.py"), dst / "hooks" / "gk_grants.py")
     return dst
 
 

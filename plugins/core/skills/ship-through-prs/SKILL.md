@@ -19,6 +19,13 @@ catch it, and the rollback is a second public deploy.
   lands through a PR whose preview build is the verification.
 - **Preflight before committing**, not five times across the session: the
   project's typecheck and build must be clean. Fix, then commit.
+- **Run the tests the change touches, not the whole suite, when the PR's own
+  checks run the suite.** The full suite runs once, where the project says:
+  in its CI, or locally where it has none. Running it locally and then again
+  in CI doubles the heaviest job for no new signal.
+- **Don't pick the next version number while other PRs are open** against
+  the same branch: use the one your brief assigns, or see
+  `stacked-pr-conflicts` ("Version numbers are assigned, not picked").
 - **Never add a bypass path.** A manual deploy command sitting next to a
   push-to-deploy pipeline is a footgun: running it ships an unreviewed build
   past the PR, and possibly to a stale target. If one exists, delete it rather
@@ -46,8 +53,8 @@ owner merges, the stack is long; the first PR lands, the second conflicts
 with the base on a file a later base-branch merge touched, and every PR
 above it goes red with it, even when `git merge-tree` shows the top of the
 stack merging cleanly (a host's merge handles a criss-cross base worse than
-git does). The owner would far rather be told "I can't merge this" than
-inherit a stack.
+git does). Telling the owner "I can't merge this" is far better than handing
+them a stack.
 
 - **Merge each PR yourself as soon as its checks are green.** A PR that is
   complete and green is not finished until it is in the base branch.
@@ -61,6 +68,17 @@ inherit a stack.
   for those, ask (check with `gh pr view <n> --json files,labels`). A task
   brief that says otherwise ("PR only, the primary merges") wins over the
   setting for that task.
+- **Delete your own branch as you merge**: a merged branch left behind,
+  with its worktree, looks like unfinished work to every later session and
+  sweep. Where session-dispatch is installed, its `merge <n>` does all of
+  the following and removes the local branch and clean worktree too. By
+  hand: `gh pr merge <n> --delete-branch
+  --repo <owner/name>`, but first run `gh pr list --base <your branch>
+  --state open`: deleting a branch closes every open PR that targets it.
+  Retarget your own stacked PRs to the default branch first (`gh pr edit
+  <n> --base main`); if someone else's targets it, merge without
+  `--delete-branch`. Never delete a branch another session made; the
+  leftovers are the owner's one sweep command.
 - **If the merge is refused** (a permission rule, a mode that blocks
   merges), **say so in that same turn** and hand the owner the exact
   command. Do not open the next PR on top of the unmerged one as a

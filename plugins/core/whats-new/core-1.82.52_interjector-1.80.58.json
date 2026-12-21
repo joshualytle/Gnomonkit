@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.52",
+    "interjector": "1.80.58"
+   },
+   "date": "2026-12-19",
+   "note": "The setting that starts sub-sessions without Remote Control can be set with gnomonkit profile set, and a session in the middle of a rebase or merge is never cleaned up."
+  }
+ ]
+}

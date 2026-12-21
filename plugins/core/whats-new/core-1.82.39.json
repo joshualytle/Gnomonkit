@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.39"
+   },
+   "date": "2026-12-18",
+   "note": "The Windows development traps skill explains what can switch a deliberately disabled Windows Update back on, how to find it, and how to turn it off with an exact way back."
+  }
+ ]
+}

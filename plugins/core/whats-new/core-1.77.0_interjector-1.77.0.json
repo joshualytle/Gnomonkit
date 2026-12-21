@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.77.0",
+    "interjector": "1.77.0"
+   },
+   "date": "2026-12-05",
+   "note": "The board's Folder permissions section now offers each fix as a button: add the project's origin owner to your trusted owners, Trust now, add the missing grant, or ignore the folder.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

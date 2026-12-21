@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.11",
+    "interjector": "1.80.18"
+   },
+   "date": "2026-12-11",
+   "note": "Session starts are spaced out after a reset, the queue and local-model calls give a burst of new sessions room, and primaries keep their poll when memory runs critically low."
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.40",
+    "interjector": "1.80.47"
+   },
+   "date": "2026-12-19",
+   "note": "New wait-ci, pr-status and wait-job commands wait for a pull request's checks or a queue job without a model turn and print one short answer, so sessions no longer sleep and check again."
+  }
+ ]
+}

@@ -1,14 +1,33 @@
 # Leak gates: nothing private and no secrets enter Gnomonkit. Required check on every PR.
+# Why this runs on CI: a public repository's pull requests come from anyone; only a CI check can hold the leak gates for all of them.
 #
-# Runs on GitHub-hosted Linux (the cheapest minute rate) and is built to spend as few minutes as
-# possible: pull requests only (a merge to main re-runs nothing), draft PRs skipped, superseded runs
-# cancelled, one job, a 5-minute ceiling, no setup actions or caches to download.
+# Where it runs (the same `runs-on` line on every job; docs/LEAK-GATES.md, "Where CI runs"):
+#   - the repository variable CI_RUNNER_LINUX, when set, names a self-hosted Linux runner label and every
+#     job runs there. A pull request from a fork never uses it: a fork's code must not run on your machine.
+#   - otherwise a public repository runs on GitHub-hosted ubuntu-24.04, where minutes are free.
+#   - otherwise (a private repository with no runner variable) `runs-on` comes out empty and each job
+#     fails before any runner is assigned: "Error when evaluating 'runs-on' ... Unexpected value ''". The
+#     run is red at once and costs no minutes, so a missing variable can never spend a private
+#     repository's paid minutes quietly. Setting CI_ALLOW_HOSTED to 1 accepts hosted runners there.
+#
+# It is built to spend as little runner time as possible: pull requests only (a merge to main re-runs
+# nothing), draft PRs skipped, superseded runs
+# cancelled, short per-job ceilings, no setup actions or caches to download. The leak gates run on every
+# run; the tests skip when the commit already passed them (a title or body edit) or only prose no test
+# reads changed, and pip-audit runs when its pinned packages change (scripts/ci_scope.py).
+#
+# Shape: the leak gates, the scope decision, the test shards and the audit are separate jobs that run
+# side by side, so the run takes as long as its slowest job and each job has its own ceiling. The last
+# job, named `gates` (the name branch protection requires), waits for all of them and fails unless each
+# passed or was skipped on purpose; a job that hit its time cap is called out in its summary.
+# The tests are split by scripts/ci_shard.py (a stable hash of each test's id); tests/test_ci_shard.py
+# fails when a test would run in no shard or the matrix and the shard count disagree.
 #
 # The private denylist comes from the encrypted Actions secret GNOMONKIT_DENYLIST, written to a temp
 # file for the run. leakcheck prints only path:line:category, so logs never contain its contents.
 # Without the secret leakcheck fails closed, except on a pull request from a fork, which never gets
 # secrets: there it runs the file rules and built-in patterns only (--builtin-only), and the change is
-# re-checked with the denylist when it is ported into a release.
+# re-checked with the denylist when it is ported into a release. Only the leak job reads the secret.
 name: gates
 
 on:
@@ -18,6 +37,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # scripts/ci_scope.py looks up earlier runs on the same commit
 
 concurrency:
   group: gates-${{ github.event.pull_request.number }}
@@ -29,12 +49,13 @@ env:
   GITLEAKS_SHA256: "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba"
 
 jobs:
-  gates:
+  leak:
+    name: leak gates
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -78,6 +99,15 @@ jobs:
           python3 scripts/provenance_check.py --diff "$BASE..$HEAD"
           git log --format='%B' "$BASE..$HEAD" | python3 scripts/provenance_check.py --stdin commit-messages
 
+      # A commit that changes a published path carries Origin and Release-Note trailers; the release
+      # changelog is built from them. No-op where release/public-manifest.txt is absent.
+      - name: release trailers (commits in this PR)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: python3 scripts/trailer_check.py --range "$BASE..$HEAD" --pr-author "$PR_AUTHOR"
+
       - name: gitleaks (full history; pinned, checksum-verified binary)
         run: |
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -87,19 +117,133 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git . --no-banner --redact -l warn
 
-      - name: tests
-        run: |
-          python3 -m pip install --quiet --user --disable-pip-version-check -r .github/requirements-ci.txt
-          python3 -m pytest -q
-
-      # Known vulnerabilities in the pinned packages above (the plugins use the standard library only).
-      # security.yml runs the same audit weekly, so an advisory published later is caught without a PR.
-      - name: dependency audit (pip-audit)
-        run: |
-          python3 -m pip install --quiet --user --disable-pip-version-check pip-audit==2.10.1
-          python3 -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
-
       # Validates every Bench scenario and builds its repos. Never calls Claude, so it costs no usage.
       # A checkout older than the first release that shipped bench/ skips this.
       - name: bench dry run
         run: if [ -d bench ]; then python3 -m bench dry-run; else echo "no bench/ here"; fi
+
+  # Decides which heavy jobs this run needs; scripts/ci_scope.py runs them whenever it cannot tell.
+  scope:
+    name: scope
+    if: github.event.pull_request.draft == false
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
+    timeout-minutes: 3
+    outputs:
+      tests: ${{ steps.scope.outputs.tests }}
+      audit: ${{ steps.scope.outputs.audit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: scope (which heavy jobs this run needs)
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_scope.py "$BASE" "$HEAD"
+
+  # The suite, split four ways. GNOMONKIT_TEST_SHARD is `i/N`; N must equal the matrix length
+  # (tests/test_ci_shard.py checks it). The step is named `tests`, which ci_scope.py reads to tell that
+  # an earlier run on the same commit passed.
+  tests:
+    name: tests (shard ${{ matrix.shard }})
+    needs: scope
+    if: github.event.pull_request.draft == false && needs.scope.outputs.tests != 'skip'
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
+    # 20, not 12: a shard runs longer on a self-hosted machine that shares its time with other work
+    # than on a hosted runner.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A fresh venv under this job's own temp folder: a persistent self-hosted runner keeps nothing from
+      # one job to the next (no --user installs in a shared home). TMPDIR is a new folder of this job's own,
+      # short (/tmp/gk-ci.XXXXXX) because some tests put temp paths into settings with a length limit and
+      # $RUNNER_TEMP on a self-hosted runner can be deep; it is removed when the step ends. The venv goes
+      # first on PATH: some tests start `python` by name, and a self-hosted Linux runner may have only
+      # `python3`. pytest runs in a process group of its own, which is ended afterwards, so a process a
+      # test left behind cannot hold the job open past its time limit.
+      - name: tests
+        env:
+          GNOMONKIT_TEST_SHARD: ${{ matrix.shard }}/4
+        run: |
+          export TMPDIR="$(mktemp -d /tmp/gk-ci.XXXXXX)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          python3 -m venv "$RUNNER_TEMP/venv"
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .github/requirements-ci.txt
+          set +e
+          setsid "$RUNNER_TEMP/venv/bin/python" -m pytest -q &
+          pid=$!
+          wait "$pid"
+          rc=$?
+          kill -KILL -- "-$pid" 2>/dev/null
+          exit "$rc"
+
+  # Known vulnerabilities in the pinned packages (the plugins use the standard library only).
+  # security.yml runs the same audit weekly, so an advisory published later is caught without a PR.
+  audit:
+    name: dependency audit (pip-audit)
+    needs: scope
+    if: github.event.pull_request.draft == false && needs.scope.outputs.audit != 'skip'
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: dependency audit (pip-audit)
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check pip-audit==2.10.1
+          "$RUNNER_TEMP/venv/bin/python" -m pip_audit --progress-spinner off -r .github/requirements-ci.txt
+
+  # The one required check. Every job above must have passed; the tests and the audit may be skipped
+  # only because scope said so (a skipped job after a failed scope is a failure here).
+  gates:
+    name: gates
+    needs: [leak, scope, tests, audit]
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ${{ (!github.event.pull_request.head.repo.fork && vars.CI_RUNNER_LINUX) || ((!github.event.repository.private || vars.CI_ALLOW_HOSTED == '1') && 'ubuntu-24.04') || '' }}
+    timeout-minutes: 2
+    steps:
+      - name: every job passed
+        env:
+          LEAK: ${{ needs.leak.result }}
+          SCOPE: ${{ needs.scope.result }}
+          TESTS: ${{ needs.tests.result }}
+          AUDIT: ${{ needs.audit.result }}
+          RUN_TESTS: ${{ needs.scope.outputs.tests }}
+          RUN_AUDIT: ${{ needs.scope.outputs.audit }}
+        run: |
+          fail=0
+          check() { # name, result, whether it must have run
+            if [ "$2" = "success" ] || { [ "$2" = "skipped" ] && [ "$3" = "skip" ]; }; then
+              echo "$1: $2"
+            else
+              echo "$1: $2" >&2
+              fail=1
+              if [ "$2" = "cancelled" ]; then
+                echo "- **$1** was cancelled: it hit its time cap or the run was superseded." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- **$1** did not pass: $2." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          }
+          check "leak gates" "$LEAK" run
+          check "scope" "$SCOPE" run
+          check "tests" "$TESTS" "$RUN_TESTS"
+          check "dependency audit" "$AUDIT" "$RUN_AUDIT"
+          exit $fail

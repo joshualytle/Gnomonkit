@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.46"
+   },
+   "date": "2026-12-18",
+   "note": "The board's project list now also holds the projects your sessions and trusted folders name, so it is filled even with no projects root set."
+  }
+ ]
+}

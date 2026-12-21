@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from timing_bounds import bound  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / "plugins" / "core" / "skills" / "effectiveness" / "effectiveness.py"
 spec = importlib.util.spec_from_file_location("effectiveness", SCRIPT)
@@ -14,7 +15,10 @@ E = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(E)
 
 NOW = time.time()
-TS = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - 3600))
+# Stamp events an hour before NOW, but never before the start of NOW's UTC week: a run in the first
+# hour of a week would otherwise put them in the previous week and break the weekly assertions (#866).
+_WEEK_START = (NOW // 86400 - datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).weekday()) * 86400
+TS = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - min(3600, (NOW - _WEEK_START) / 2)))
 TU = "tool" + "u_"          # tool_use id prefix, built so no file holds a real-looking id
 
 
@@ -966,8 +970,8 @@ def test_subscription_allocation_across_a_plan_change(sub_projects, tmp_path):
 
 def test_no_subscription_file_leaves_plan_fields_null(sub_projects, tmp_path):
     u = sub_usage(sub_projects, tmp_path)
-    assert u["subscription"]["status"] == "missing" and "subscription.json" in u["subscription"]["note"]
-    assert '"monthly_usd"' in u["subscription"]["note"], "the note says how to write the file"
+    assert u["subscription"]["status"] == "missing"
+    assert "gnomonkit plan set" in u["subscription"]["note"], "the note says how to set the plan"
     assert all(d["subscription_usd_share"] is None for d in u["daily"])
     assert all(r["subscription_usd_share"] is None for r in u["projects"] + u["sessions"])
     assert u["total"]["subscription_usd"] is None and u["total"]["value_multiple"] is None
@@ -1070,7 +1074,7 @@ def test_transcript_text_scans_are_linear():
     for name, (f, s) in cases.items():
         t0 = time.perf_counter()
         f(s)
-        assert time.perf_counter() - t0 < 1.5, name
+        assert time.perf_counter() - t0 < bound(1.5), name
 
 
 def test_collector_files_are_written_privately(tmp_path):
@@ -1232,3 +1236,53 @@ def test_price_table_matches_public_page_and_flags_unlisted():
     assert E.turn_cost("claude-fable-5-2", 1_000_000, 0, 0, 0) == pytest.approx(8.0)
     assert E.turn_cost("claude-fable-5-2-20261101", 0, 0, 0, 1_000_000) == pytest.approx(40.0)
     assert E.turn_cost("claude-unlisted-9", 100, 0, 0, 100) is None      # unlisted: no cost, counted as unpriced
+
+
+# ---- the tuner: the orchestrator's own row, and the compaction window check ---------------------------------
+def roles_file(gk_dir, store):
+    d = gk_dir / "dispatch"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / ("roles" + ".json")).write_text(json.dumps(store), encoding="utf-8")
+
+
+def test_the_orchestrating_primary_line_is_found_from_dispatch_records(tmp_path):
+    hub, app = str(tmp_path / "hub"), str(tmp_path / "app")
+    roles_file(tmp_path / "gk", {
+        "o1": {"role": "primary", "project": hub, "name": "hub v1", "sessionId": "o1", "retired": "x"},
+        "o2": {"role": "primary", "project": hub, "name": "hub v2", "sessionId": "o2"},
+        "p1": {"role": "primary", "project": app, "name": "app v1", "sessionId": "p1", "orchestrator_id": "o2"},
+        "s1": {"role": "sub", "project": app, "name": "sub:app v1/x", "sessionId": "s1", "parent_id": "p1"},
+    })
+    assert E.orchestrator_sessions(tmp_path / "gk") == {"o1", "o2"}
+    roles_file(tmp_path / "gk2", {"p1": {"role": "primary", "project": app, "sessionId": "p1"}})
+    assert E.orchestrator_sessions(tmp_path / "gk2") == set()
+
+
+def test_the_tuner_sizes_the_orchestrator_on_its_own_and_checks_the_window(tmp_path):
+    cwd = tmp_path / "hub"
+    (cwd / ".claude").mkdir(parents=True)
+    (cwd / ".claude" / "settings.local.json").write_text(json.dumps(
+        {"env": {"GNOMONKIT_CONTEXT_BUDGET": "200000", "GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET": "300000"},
+         "autoCompactWindow": 320_000}), encoding="utf-8")
+    ordinary = project_stats(cwd=str(cwd))
+    orch = project_stats(cwd=str(cwd), base=120_000, growth_p90=200_000)
+    b = E.budgets({"hub": ordinary}, 250_000, orchestrators={"hub": orch})
+    (row,) = b["projects"]
+    (o,) = b["orchestrators"]
+    assert row["role"] == "ordinary" and row["setting"] == "GNOMONKIT_CONTEXT_BUDGET" and row["current"] == 200_000
+    assert o["role"] == "orchestrator" and o["setting"] == "GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET"
+    assert o["current"] == 300_000 and o["recommended"] > row["recommended"]
+    assert row["compact_at"] == 320_000 and row["compact_source"] == "settings.local.json"
+    assert row["window_warning"] is None
+    assert o["window_gap"] < E.WINDOW_GAP and "compacted before it hands off" in o["window_warning"]
+
+
+def test_the_window_check_reads_the_percent_override_and_the_large_window(tmp_path):
+    cwd = tmp_path / "p"
+    (cwd / ".claude").mkdir(parents=True)
+    (cwd / ".claude" / "settings.json").write_text(json.dumps({"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}}),
+                                                   encoding="utf-8")
+    w = E.window_check({"cwd": str(cwd), "peaks": [100_000]}, 150_000)
+    assert w["window"] == E.MODEL_WINDOW and w["compact_at"] == 100_000 and "under" in w["window_warning"]
+    w = E.window_check({"cwd": str(cwd), "peaks": [400_000]}, 150_000)
+    assert w["window"] == E.LARGE_WINDOW and w["compact_at"] == 500_000 and w["window_warning"] is None

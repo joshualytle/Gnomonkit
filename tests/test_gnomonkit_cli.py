@@ -102,6 +102,27 @@ def test_set_keeps_keys_it_does_not_know_and_backs_up_the_old_file(home, capsys)
     assert data["extra"] == {"flag": True, "items": [{"name": "a"}]}
 
 
+def test_the_primary_model_is_set_with_profile_set_not_a_hand_edit(home, capsys):
+    """#598: the model dispatch starts primaries on is an order-tier setting a command writes."""
+    rc, out, _ = cli(capsys, "profile", "set", "dispatch.primary_model=test-model-x")
+    assert rc == 0, out
+    assert C.load_toml(str(personal(home)))["dispatch"] == {"primary_model": "test-model-x"}
+    before = personal(home).read_bytes()
+    rc, _, err = cli(capsys, "profile", "set", "dispatch.primary_model=x; rm -rf y")
+    assert rc == 2 and "dispatch.primary_model" in err
+    assert personal(home).read_bytes() == before
+
+
+def test_profile_set_and_dispatch_accept_the_same_model_names():
+    """core's check and the interjector's roles.valid_model must not drift apart."""
+    sys.path.insert(0, os.path.join(ROOT, "plugins", "interjector"))
+    from interjector import roles as R
+    s = C.SCHEMA_BY_KEY["dispatch.primary_model"]
+    for name in ("opus", "Sonnet", "test-model-x", "model-1.5", "model[1m]", "x" * 64, "x" * 65, "-lead",
+                 "a b", "a;b", "a/b", "a_b", "$x", ""):
+        assert (C.check_value(s, name) is None) == (R.valid_model(name) is not None), name
+
+
 def test_setting_the_same_value_again_changes_nothing(home, capsys):
     cli(capsys, "profile", "set", "memory.lessons=off")
     rc, out, _ = cli(capsys, "profile", "set", "memory.lessons=off")
@@ -175,18 +196,19 @@ def test_show_lists_problems_and_unknown_keys(home, capsys):
 
 
 # ---- keys that live elsewhere ----------------------------------------------------------------------
-def test_plan_goes_to_the_subscription_schedule_as_this_months_entry(home, capsys):
-    rc, _, err = cli(capsys, "profile", "set", "plan.label=Example plan")
-    assert rc == 2 and "plan.monthly_usd" in err
-    rc, _, _ = cli(capsys, "profile", "set", "plan.label=Example plan", "plan.monthly_usd=$20")
-    assert rc == 0
-    month = time.strftime("%Y-%m")
-    sched = json.loads((home / "subscription.json").read_text(encoding="utf-8"))
-    assert sched == [{"from": month, "plan": "Example plan", "monthly_usd": 20}]
+def test_plan_goes_to_the_plan_status_file_with_this_months_history_entry(home, capsys):
+    rc, _, err = cli(capsys, "profile", "set", "plan.label=Example plan", "plan.monthly_usd=$20", "plan.bill_day=31")
+    assert rc == 0, err
+    month = time.strftime("%Y-%m", time.gmtime())
+    st = json.loads((home / "plan-status.json").read_text(encoding="utf-8"))
+    assert st["user"]["name"] == "Example plan" and st["user"]["monthly_usd"] == 20 and st["user"]["bill_day"] == 31
+    assert st["history"] == [{"from": month, "plan": "Example plan", "monthly_usd": 20.0}]
     cli(capsys, "profile", "set", "plan.monthly_usd=25.5")
-    sched = json.loads((home / "subscription.json").read_text(encoding="utf-8"))
-    assert sched == [{"from": month, "plan": "Example plan", "monthly_usd": 25.5}]
-    assert not personal(home).exists()
+    st = json.loads((home / "plan-status.json").read_text(encoding="utf-8"))
+    assert st["history"] == [{"from": month, "plan": "Example plan", "monthly_usd": 25.5}]
+    assert not personal(home).exists() and not (home / "subscription.json").exists()
+    rc, _, err = cli(capsys, "profile", "set", "plan.bill_day=32")
+    assert rc == 2 and "1 to 31" in err
 
 
 def test_machine_shell_is_checked_against_the_shells_found_here(home, capsys, monkeypatch):
@@ -281,6 +303,8 @@ def _fake_install(tmp_path, version, key="core@gnomonkit", scope="user", extra=N
     """A copy of core in a made-up plugin cache with its own version, and a record naming it."""
     dst = tmp_path / "cache" / key.split("@")[1] / "core" / version
     shutil.copytree(CORE, dst, ignore=shutil.ignore_patterns("__pycache__", "hooks", "skills"))
+    (dst / "hooks").mkdir()                                        # the entry point settles the caller from here
+    shutil.copy(os.path.join(CORE, "hooks", "gk_grants.py"), dst / "hooks" / "gk_grants.py")
     pj = dst / ".claude-plugin" / "plugin.json"
     data = json.loads(pj.read_text(encoding="utf-8"))
     data["version"] = version
@@ -365,6 +389,21 @@ def test_launcher_says_when_the_folder_is_already_on_path(home, tmp_path, capsys
     assert rc == 0 and "is on PATH" in out
     rc, out, _ = cli(capsys, "install-launcher", "--dir", str(folder))  # again: rewrites its own files
     assert rc == 0
+
+
+def test_launcher_refuses_an_elevated_shell(home, capsys, monkeypatch):
+    # an Administrator terminal on Windows writes files owned by Administrators: normal sessions can't read them
+    monkeypatch.setattr(C, "is_elevated", lambda: True)
+    rc, _, err = cli(capsys, "install-launcher")
+    assert rc == 2 and "Administrator" in err and "normal" in err
+    assert not (home / "bin").exists()
+
+
+def test_is_elevated_is_false_off_windows_and_never_raises(monkeypatch):
+    if os.name != "nt":
+        assert C.is_elevated() is False
+    else:
+        assert C.is_elevated() in (True, False)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
@@ -566,3 +605,13 @@ def test_setup_status_notes_an_unset_client_for_someone_who_works_remotely(home,
     rc, out, _ = cli(capsys, "setup", "status")
     assert "Primary client:    dispatch.primary_client = (not set: any)" in out
     assert "note: that opens a VS Code tab where the `code` command is found" in out and "WARNING" not in out
+
+
+def test_paused_projects_is_a_profile_key_and_an_older_hand_written_string_still_passes(home, capsys):
+    rc, out, err = cli(capsys, "profile", "set", "dispatch.paused_projects=demo-a,demo-b")
+    assert rc == 0, err
+    data = C.load_toml(str(personal(home)))
+    assert data["dispatch"]["paused_projects"] == ["demo-a", "demo-b"]
+    assert C.validate_profile(data) == []
+    assert C.validate_profile({"dispatch": {"paused_projects": "demo-a, demo-b"}}) == []
+    assert C.validate_profile({"dispatch": {"paused_projects": 3}}) != []

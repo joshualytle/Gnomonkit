@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.42",
+    "interjector": "1.80.49"
+   },
+   "date": "2026-12-18",
+   "note": "The orchestrator's poll now wakes it only for findings that need a decision; routine work-log moves, notes about sessions that hand off by themselves and owner asks already on the page go to the digest instead."
+  }
+ ]
+}

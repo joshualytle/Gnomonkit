@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.43",
+    "interjector": "1.80.50"
+   },
+   "date": "2026-12-18",
+   "note": "Predict-then-confirm now offers a history result only when it is a whole passage that shares the question's key terms, and otherwise stays silent instead of holding the turn."
+  }
+ ]
+}

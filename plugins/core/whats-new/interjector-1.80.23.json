@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.23"
+   },
+   "date": "2026-12-12",
+   "note": "A session that needs the user's own word can record it as a direct ask, so the board and any client reading the decisions record show which session to answer."
+  }
+ ]
+}

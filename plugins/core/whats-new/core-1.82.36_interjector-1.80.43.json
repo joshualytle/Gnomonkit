@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.36",
+    "interjector": "1.80.43"
+   },
+   "date": "2026-12-18",
+   "note": "The board now lists every project, the paused projects, the usage lifts in force and your GitHub repositories for a client's pick-lists, and a client can pause or resume a project."
+  }
+ ]
+}

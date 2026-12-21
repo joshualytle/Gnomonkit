@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.76.0",
+    "interjector": "1.76.0"
+   },
+   "date": "2026-12-05",
+   "note": "The Claude sign-in no longer lapses unannounced: the orchestrator's poll warns you daily from seven days before it can end, with numbered sign-in steps, records any lapse, and after you sign in again has every stopped session woken and checked.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

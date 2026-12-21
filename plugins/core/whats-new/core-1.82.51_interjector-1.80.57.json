@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.51",
+    "interjector": "1.80.57"
+   },
+   "date": "2026-12-19",
+   "note": "Finished sub-sessions are cleaned up by the watcher's own pass once their work is saved and merged, what it cannot settle is named once per session, and subs can start without Remote Control."
+  }
+ ]
+}

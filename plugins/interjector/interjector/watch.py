@@ -107,14 +107,28 @@ def _dispatch():
     return _DISPATCH
 
 
-def revive_after_restart() -> dict:
+def revive_after_restart(**retry) -> dict:
     """session-dispatch's revive, once when the long-running watcher starts (usually at logon): resume the
     background sessions dispatch started that a restart ended. Off with [dispatch] revive = false; never
+    raises into the loop. It does not wait for another run's lock (that would hold up the loop): when another
+    run holds it, or the list could not be read, the loop tries again every few minutes (REVIVE_RETRIES, each
+    with one read: `retry` is read_tries=1) until a run of its own checks. A revive that raises is retried too."""
+    try:
+        return _dispatch().revive_sessions(hidden=True, lock_wait=0, **retry)
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on; it tries again on its loop
+        return {"retry": True}
+
+
+REVIVE_RETRIES = 12              # tries on the loop's AUTO_STOP_EVERY_S beat (an hour at five minutes)
+
+
+def heartbeat() -> bool:
+    """session-dispatch's heartbeat: which dispatched sessions run now, for the revive after a restart. Never
     raises into the loop."""
     try:
-        return _dispatch().revive_sessions(hidden=True)
+        return bool(_dispatch().heartbeat())
     except Exception:  # noqa: BLE001 - the watcher's other work goes on
-        return {}
+        return False
 
 
 def auto_stop_finished() -> list:
@@ -124,6 +138,16 @@ def auto_stop_finished() -> list:
         return _dispatch().stop_finished()
     except Exception:  # noqa: BLE001 - the watcher's other work goes on
         return []
+
+
+def resume_after_limit() -> dict:
+    """session-dispatch's limit-resume: resume one background session the plan's usage limit stopped, once its
+    window reset. Off with [dispatch] limit_resume = false; reads nothing more than the roles file when no
+    dispatched session is live; never raises into the loop."""
+    try:
+        return _dispatch().limit_resume_sessions(hidden=True)
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on
+        return {}
 
 
 LEFTOVERS_EVERY_S = 6 * 3600
@@ -138,17 +162,86 @@ def refresh_leftovers() -> dict:
         return {}
 
 
+_revive_gave_up = {"pending": False}
+
+
+def _revive_again(out) -> bool:
+    """Whether the watcher's revive did not get to check (another run held the lock, the session list could not
+    be read, any other error, or no result at all) and so should be tried again on the loop. An error or an
+    empty result gets a line in revive.log, so the retrying never stops without a trace."""
+    out = out or {}
+    again = bool(out.get("lock_busy") or out.get("retry") or out.get("error") or not out)
+    if again and not (out.get("lock_busy") or out.get("retry")):
+        _revive_log("watcher's revive did not check: " + str(out.get("error") or "no result") + "; it tries again")
+    _revive_gave_up["pending"] = again
+    return again
+
+
+def _revive_log(text: str) -> None:
+    """One line in dispatch/revive.log (where the logon run writes too). Never raises."""
+    try:
+        with open(_dispatch().dispatch_dir() / "revive.log", "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + text + "\n")
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on
+        pass
+
+
+def _revive_exhausted() -> None:
+    """Every retry of the watcher's revive found the lock held or the list unreadable: alert once per boot,
+    remembered in dispatch/revive-retry-alert.json, so a watcher started again after it does not alert again."""
+    _revive_gave_up["pending"] = False
+    try:
+        D = _dispatch()
+        boot = D.RV.boot_time()
+        mark = D.dispatch_dir() / "revive-retry-alert.json"
+        try:
+            last = D.RV.epoch(json.loads(mark.read_text(encoding="utf-8")).get("boot"))
+        except (OSError, ValueError, AttributeError):
+            last = None
+        if boot is not None and last is not None and abs(last - boot) < D.RV.SAME_S:
+            return
+    except Exception:  # noqa: BLE001 - unknown whether it was sent: send it (at worst once more)
+        D = None
+    try:
+        D = D or _dispatch()
+        text = ("Gnomonkit dispatch, after the restart: the watcher's revive could not check for an hour "
+                f"({REVIVE_RETRIES} tries: the lock was held or the session list could not be read). "
+                "Run `dispatch.py revive --dry-run --all` to see what is left.")
+        _revive_log(text)
+        got = D.send_alert(text)
+    except Exception:  # noqa: BLE001 - the watcher's other work goes on
+        return
+    if got != "alert sent":
+        return                      # not sent: not marked, so a restarted watcher tries the alert again
+    try:
+        (D.dispatch_dir() / "revive-retry-alert.json").write_text(
+            json.dumps({"boot": D.RV.iso(D.RV.boot_time()), "at": D.RV.iso(time.time())}), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - the alert went out; at worst a restarted watcher sends it again
+        pass
+
+
 def run(session: str | None = None, once: bool = False, interval: float = 5.0) -> int:
     last_prune = last_auto = last_left = 0.0
+    last_revive = time.time()
+    revive_tries = 0
     if not session and not once:
-        revive_after_restart()
+        revive_tries = REVIVE_RETRIES if _revive_again(revive_after_restart()) else 0
     while True:
         if time.time() - last_prune > 3600:
             prune()
             last_prune = time.time()
         # The global stop of finished subs belongs to the long-running watcher, not a one-session or one-shot run.
         if not session and not once and time.time() - last_auto >= AUTO_STOP_EVERY_S:
+            if revive_tries and time.time() - last_revive >= AUTO_STOP_EVERY_S:
+                # Another run held revive's lock, or the session list could not be read, when this watcher started:
+                # look again until a run of its own checked; say so once if it never did.
+                revive_tries = revive_tries - 1 if _revive_again(revive_after_restart(read_tries=1)) else 0
+                last_revive = time.time()
+                if revive_tries == 0 and _revive_gave_up["pending"]:
+                    _revive_exhausted()
+            heartbeat()
             auto_stop_finished()
+            resume_after_limit()
             last_auto = time.time()
         if not session and not once and time.time() - last_left >= LEFTOVERS_EVERY_S:
             refresh_leftovers()

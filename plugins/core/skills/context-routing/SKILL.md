@@ -1,6 +1,6 @@
 ---
 name: context-routing
-description: Activates when setting up a project folder, when CLAUDE.md passes one screen, or when one conversation carries unrelated work: load only the context a task needs.
+description: "Activates when setting up a project folder, when CLAUDE.md passes one screen, or when one conversation carries unrelated work: load only the context a task needs."
 ---
 
 > Full trigger text: Structure a workspace as folders and markdown so an agent loads only the context a task needs - a routing table in CLAUDE.md, a CONTEXT.md per work area, skills wired per area, and naming conventions that stand in for a database. Activates when setting up a new project folder, when CLAUDE.md is growing past one screen, when one conversation is carrying several unrelated kinds of work, or when deciding where a piece of context belongs.

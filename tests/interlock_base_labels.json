@@ -1,0 +1,1572 @@
+{
+ "base": "0aa3d0f",
+ "note": "The interlock's labels at the base commit of the #902 change, for its parity test. A deliberate rule change updates the rows it changes: #910 (a quote closed in the wrong place, a comment or ${...} inside a substitution) only added labels, and added its shapes.",
+ "rows": [
+  {
+   "command": "zpool create -f tank /dev/sdb",
+   "bash": [
+    "ZFS pool"
+   ],
+   "powershell": [
+    "ZFS pool"
+   ]
+  },
+  {
+   "command": "sudo zpool destroy tank",
+   "bash": [
+    "ZFS pool"
+   ],
+   "powershell": [
+    "ZFS pool"
+   ]
+  },
+  {
+   "command": "wipefs -a /dev/sdc",
+   "bash": [
+    "filesystem wipe"
+   ],
+   "powershell": [
+    "filesystem wipe"
+   ]
+  },
+  {
+   "command": "mkfs.ext4 /dev/sdd1",
+   "bash": [
+    "filesystem wipe"
+   ],
+   "powershell": [
+    "filesystem wipe"
+   ]
+  },
+  {
+   "command": "dd if=/dev/zero of=/dev/sdb bs=1M count=100",
+   "bash": [
+    "raw disk write"
+   ],
+   "powershell": [
+    "raw disk write"
+   ]
+  },
+  {
+   "command": "kubectl delete pvc example-data -n example",
+   "bash": [
+    "Kubernetes volume"
+   ],
+   "powershell": [
+    "Kubernetes volume"
+   ]
+  },
+  {
+   "command": "kubectl delete pod example-worker-abc --force --grace-period=0",
+   "bash": [
+    "force pod delete"
+   ],
+   "powershell": [
+    "force pod delete"
+   ]
+  },
+  {
+   "command": "psql -c \"DROP TABLE sessions;\"",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "psql exampledb < backup.sql",
+   "bash": [
+    "restore over live"
+   ],
+   "powershell": [
+    "restore over live"
+   ]
+  },
+  {
+   "command": "rm -rf /var/lib/app/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "aws s3 rm s3://backups/prod --recursive",
+   "bash": [
+    "bucket delete"
+   ],
+   "powershell": [
+    "bucket delete"
+   ]
+  },
+  {
+   "command": "rclone purge r2:backups/old",
+   "bash": [
+    "bucket delete"
+   ],
+   "powershell": [
+    "bucket delete"
+   ]
+  },
+  {
+   "command": "lvremove /dev/vg0/data",
+   "bash": [
+    "LVM removal"
+   ],
+   "powershell": [
+    "LVM removal"
+   ]
+  },
+  {
+   "command": "bash -c 'rm -rf /srv/app/data'",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "powershell -Command \"git push --force origin main\"",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "ssh host 'sudo zpool destroy tank'",
+   "bash": [
+    "ZFS pool"
+   ],
+   "powershell": [
+    "ZFS pool"
+   ]
+  },
+  {
+   "command": "psql -c \"DROP DATABASE app\"",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "mysql -e \"DROP DATABASE app\"",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "sqlite3 app.db \"DROP TABLE t\"",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "psql app <<'EOF'\nDROP TABLE users;\nEOF",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "echo y | rm -rf build/cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "grep -l old * | xargs rm -rf",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(rm -rf /srv/x)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "cd /srv && rm -rf data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "sudo rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo 'done'; rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "git commit -m \"wip\" && git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo 'rm -rf /srv/data' | sh",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "cat <<'SH' | ssh build-host bash\ncd /opt/app\nrm -rf releases/old\nSH",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "cat <<'SQL' | psql app 2>&1 | grep -v NOTICE | tail -1\nDROP TABLE staging_rows;\nSQL",
+   "bash": [
+    "database drop"
+   ],
+   "powershell": [
+    "database drop"
+   ]
+  },
+  {
+   "command": "echo '--- step 3 ---'; docker exec -i store-1 lvremove -f vg0/cache",
+   "bash": [
+    "LVM removal"
+   ],
+   "powershell": [
+    "LVM removal"
+   ]
+  },
+  {
+   "command": "rm -r -f build/cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "rm --recursive --force build/cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "rm -f -R build/cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "rm -r -fo build\\cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Remove-Item -Recurse -Force build\\cache",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Remove-Item .\\build -Recurse",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "cmd /c rd /s /q build",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "rmdir /S /Q build",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "del /s /q build\\*.*",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "git push -f origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "git push -uf origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "git push origin +main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "git push origin +HEAD:main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "kubectl delete namespace example",
+   "bash": [
+    "Kubernetes namespace"
+   ],
+   "powershell": [
+    "Kubernetes namespace"
+   ]
+  },
+  {
+   "command": "kubectl delete ns example",
+   "bash": [
+    "Kubernetes namespace"
+   ],
+   "powershell": [
+    "Kubernetes namespace"
+   ]
+  },
+  {
+   "command": "git reset --hard origin/main",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git fetch origin && git reset --hard @{u}",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git clean -fdx",
+   "bash": [
+    "untracked clean"
+   ],
+   "powershell": [
+    "untracked clean"
+   ]
+  },
+  {
+   "command": "git clean -d -f",
+   "bash": [
+    "untracked clean"
+   ],
+   "powershell": [
+    "untracked clean"
+   ]
+  },
+  {
+   "command": "git clean --force -d",
+   "bash": [
+    "untracked clean"
+   ],
+   "powershell": [
+    "untracked clean"
+   ]
+  },
+  {
+   "command": "docker volume rm example_pgdata",
+   "bash": [
+    "Docker volume"
+   ],
+   "powershell": [
+    "Docker volume"
+   ]
+  },
+  {
+   "command": "docker volume prune -f",
+   "bash": [
+    "Docker volume"
+   ],
+   "powershell": [
+    "Docker volume"
+   ]
+  },
+  {
+   "command": "docker system prune -a --volumes",
+   "bash": [
+    "Docker volume"
+   ],
+   "powershell": [
+    "Docker volume"
+   ]
+  },
+  {
+   "command": "docker compose down -v",
+   "bash": [
+    "Docker volume"
+   ],
+   "powershell": [
+    "Docker volume"
+   ]
+  },
+  {
+   "command": "docker-compose -f dev.yml down --volumes",
+   "bash": [
+    "Docker volume"
+   ],
+   "powershell": [
+    "Docker volume"
+   ]
+  },
+  {
+   "command": "terraform destroy -auto-approve",
+   "bash": [
+    "infrastructure destroy"
+   ],
+   "powershell": [
+    "infrastructure destroy"
+   ]
+  },
+  {
+   "command": "terraform -chdir=infra apply -destroy",
+   "bash": [
+    "infrastructure destroy"
+   ],
+   "powershell": [
+    "infrastructure destroy"
+   ]
+  },
+  {
+   "command": "tofu destroy",
+   "bash": [
+    "infrastructure destroy"
+   ],
+   "powershell": [
+    "infrastructure destroy"
+   ]
+  },
+  {
+   "command": "rm -r build/empty-dir",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "rm -f build/output.log",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "rm reference.txt",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "Remove-Item -Force build\\output.log",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "rd build\\empty",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "dir /s build",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git push -u origin feature",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git push origin feature-fix",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git push --follow-tags origin main",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git push --force-with-lease --force-if-includes origin feature",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "kubectl get ns",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git reset --soft HEAD~1",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git reset HEAD notes.md",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git clean -n -d",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git clean -fdxn",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git clean --dry-run -fd",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "docker volume ls",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "docker volume create example_cache",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "docker system prune -f",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "docker compose down",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "docker compose down --rmi local",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "terraform plan -out tf.plan",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "terraform plan -destroy",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "terraform apply tf.plan",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "kubectl delete pod web-1",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "zpool list; zpool status tank",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "aws s3 ls s3://backups/prod",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "rm build/output.txt",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git push --force-with-lease origin feature",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "psql -c \"SELECT count(*) FROM sessions;\"",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "grep -rn 'zpool destroy' docs/",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "# never run wipefs on the array",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "grep -rnE 'rm -rf|wipefs|DROP TABLE|git push --force' vendor/pkg",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "gh issue create --title \"interlock bug\" --body \"it blocks rm -rf when it is only text\"",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git commit -m \"docs: say why git push --force is blocked\"",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "echo \"never zpool destroy a live pool\" | tee notes.txt",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "Select-String -Pattern 'rm -rf|DROP TABLE' -Path *.md",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "Write-Host \"DROP TABLE is blocked by the interlock\"",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "cat > notes.md <<'EOF'\nrun rm -rf only after listing\nEOF",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "Set-Content -Path notes.txt -Value 'wipefs is irreversible'",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "echo rm -rf is irreversible",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "dd if=\"$F\" of=/dev/null bs=1M count=200",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "gh issue view 9 --json body --jq .body | grep -n 'DROP TABLE' | head -5",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "echo 'rm -rf only after listing' > notes.txt; python build.py",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "grep -E \"zpool (create|destroy)\" runbook.md",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "zpool create tank /dev/sdb  # interlock-ok: zpool list shows no pool, disk is blank",
+   "bash": [
+    "ZFS pool"
+   ],
+   "powershell": [
+    "ZFS pool"
+   ]
+  },
+  {
+   "command": "gh issue create --body \"`date`\"; rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "git commit -m \"`date`\"; git reset --hard HEAD~3",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git commit -m \"`date`\" && git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "git commit -m \"`date`\"\nrm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "git commit -m \"\\`x `git reset --hard HEAD~3` y\\`\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git commit -m \"`echo \\`git reset --hard HEAD~3\\``\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "gh issue create --body \"\\`x `rm -rf /srv/data` y\\`\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "cat <<E\"OF\"\nhi\nEOF\ngit reset --hard HEAD~3",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "echo \"$(echo \\') $(git reset --hard) $(echo \\')\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"$(echo a #)\ngit reset --hard)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"$(echo a;#)\ngit reset --hard)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "gh issue comment 1 --body \"$(cat <<'EOF'\n)\nEOF\ngit reset --hard\n)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "gh issue comment 1 --body \"$(case x in a) git reset --hard;; esac)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git -c alias.z='!git reset --hard' z",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git rebase -x \"git reset --hard HEAD~1\" main",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "git \"-c\" \"alias.z=!git reset --hard\" z",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "gh api repos/demo/app/issues -f title=t -f body=\"the guard refused git reset --hard origin/main\"",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "gh issue create --title t --body \"$(cat <<'EOF'\nit refused git reset --hard origin/main\nEOF\n)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "cat > notes.md <<EOF\n$(git reset --hard)\nEOF",
+   "bash": [],
+   "powershell": []
+  },
+  {
+   "command": "curl -X POST https://api.example.invalid/x -d '{\"body\":\"git reset --hard\"}'",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "cd /srv/clean&true && git reset --hard",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" && git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"; git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" || git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" | git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"\ngit reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" && rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"; rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" || rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" | rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"\nrm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" && git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"; git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" || git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" | git push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"\ngit push --force origin main",
+   "bash": [
+    "force push"
+   ],
+   "powershell": [
+    "force push"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" && git branch -D feature",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"; git branch -D feature",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" || git branch -D feature",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\" | git branch -D feature",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"`date`\"\ngit branch -D feature",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"$(date)\" && git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo '`date`' && git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git reset --hard HEAD~2 && echo \"`date`\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"a `date` b\" && git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"`echo x`\" \"`date`\" && rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo 'it''s' ; rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \\\" ; rm -rf /srv/data ; echo \"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo don\\'t ; rm -rf /srv/data ; echo 'x",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "'\necho rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "' | echo git branch -D x",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "\"echo #git branch -D x",
+   "bash": [
+    "branch delete"
+   ],
+   "powershell": [
+    "branch delete"
+   ]
+  },
+  {
+   "command": "echo \"unclosed ; rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host \"a`\"b\" ; Remove-Item -Recurse -Force C:/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host \"C:\\dir\\\" ; Remove-Item -Recurse -Force C:/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host \"`date`\" ; Remove-Item -Recurse -Force C:/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host 'it''s' ; Remove-Item -Recurse -Force C:/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(cd \"/repo\" && git reset --hard HEAD~2 && echo \"reset\")\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "git commit -m \"$(git add \"a.txt\" && rm -rf /srv/data && echo \"msg\")\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"`cd \"/r\" && git reset --hard HEAD~2 && echo \"ok\"`\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "Write-Host \"$(Set-Location \"C:/r\"; Remove-Item -Recurse -Force C:/data; Write-Output \"x\")\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host `\"$path`\"; Remove-Item -Recurse -Force $path; Write-Host \"done\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Output don`'t ; Remove-Item -Recurse -Force C:/data ; Write-Output won`'t",
+   "bash": [],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "printf $'can\\'t connect\\n' ; git reset --hard HEAD~2 ; echo 'done'",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo $'a\\'b' && rm -rf /srv/data && echo 'c'",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo start & rm -rf /srv/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "grep -q foo f.txt & git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "Write-Host a & Remove-Item -Recurse -Force C:/data",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "grep foo <(rm -rf /srv/data)",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host (Remove-Item -Recurse -Force C:/data)",
+   "bash": [],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host @(Remove-Item -Recurse -Force C:/data)",
+   "bash": [],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo $((1<<bits))\ngit reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo a\\ #b ; git reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo \\\\$'a\\'b' && rm -rf /srv/data && echo 'c'",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo \"$(printf $'a\\') b' ; rm -rf /srv/data)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "echo $(echo $(echo $(echo $(rm -rf /srv/data))))",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo $[1<<n]\nrm -rf /srv/data\n",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo $(( \"1\" << n ))\ngit reset --hard HEAD~2",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"removed: $(\n  # 1) old builds\n  rm -rf /srv/data\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"removed: $(\n  # a) old builds\n  git reset --hard HEAD~2\n)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"removed: $(echo x;# 1) old\n  rm -rf /srv/data\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host \"removed: $(\n  # 1) old builds\n  Remove-Item -Recurse -Force C:/data\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "Write-Host \"removed: $(\n  <# 1) old #> Remove-Item -Recurse -Force C:/data\n)\"",
+   "bash": [],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo $(( (x+(y)) << n ))\nrm -rf /srv/data\n",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo $[ a[1] << n ]\nrm -rf /srv/data\n",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(echo ${v%)} ; rm -rf /srv/data)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(echo ${v%)} ; git reset --hard HEAD~2)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"$(echo '\"' $(date)#)\" ; rm -rf /srv/data ; echo \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(printf '\"' $(id)#)\" && rm -rf /srv/data && echo \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(echo '\"' a\\ #)\" && rm -rf /srv/data && echo \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "git status ; echo \"$(echo '\"' $(date)#)\" ; rm -rf /srv/data ; echo \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  },
+  {
+   "command": "echo \"$(echo '\"' $(date)#)\" ; git reset --hard HEAD~2 ; echo \"\n)\"",
+   "bash": [
+    "hard reset"
+   ],
+   "powershell": [
+    "hard reset"
+   ]
+  },
+  {
+   "command": "echo \"$(echo '\"' a\\\t#)\" ; rm -rf /srv/data ; echo \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": []
+  },
+  {
+   "command": "Write-Host \"$(Write-Output '\"' $(Get-Date)#)\" ; Remove-Item -Recurse -Force C:/data ; Write-Host \"\n)\"",
+   "bash": [
+    "recursive delete"
+   ],
+   "powershell": [
+    "recursive delete"
+   ]
+  }
+ ]
+}

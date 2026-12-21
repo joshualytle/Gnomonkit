@@ -33,6 +33,14 @@ What this means for Gnomonkit:
   portable common denominator, and that is what the exporter below writes.
 - Treat every hook layer as a guardrail: several of these agents say so themselves.
 
+## Agents that read Agent Skills
+
+Every shipped skill is a folder with a `SKILL.md` in the Agent Skills format
+([agentskills.io/specification](https://agentskills.io/specification)): strict-YAML front matter with only
+the format's fields, a `name` that matches its folder, and a `description` of at most 1024 characters.
+`tests/test_skill_format.py` checks every one, so an agent runtime that loads that format can load the
+skill folders as they are (the plugin's hooks and commands still run only in Claude Code).
+
 ## Export the rules as AGENTS.md
 
 `AGENTS.md` is a plain Markdown file in the repository root that many agents read, with no required

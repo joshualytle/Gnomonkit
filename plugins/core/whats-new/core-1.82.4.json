@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.4"
+   },
+   "date": "2026-12-08",
+   "note": "Two guards no longer refuse a help request run through a variable interpreter or a safe branch delete that ends in a redirect."
+  }
+ ]
+}

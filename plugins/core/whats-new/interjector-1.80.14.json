@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.14"
+   },
+   "date": "2026-12-11",
+   "note": "Dispatch can now create a new project folder, with a private GitHub repository if asked, and start its primary session, from the command line or the board."
+  }
+ ]
+}

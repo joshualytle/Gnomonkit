@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.54",
+    "interjector": "1.80.60"
+   },
+   "date": "2026-12-19",
+   "note": "The plan Claude Code reports now wins over an older plan name you set or imported, with the old value shown once as overridden, and setting a plan name alone takes that plan's list price."
+  }
+ ]
+}

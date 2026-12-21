@@ -28,6 +28,11 @@ import json
 import re
 import sys
 
+try:
+    import gk_blocks as B
+except Exception:  # noqa: BLE001 - no switches: the check stays on
+    B = None
+
 
 # An opener: << or <<- (never the <<< here-string), an optional quote, the delimiter word, the same
 # quote. Text may follow on the opener line (`cat <<'EOF' > f.py`), as bash allows.
@@ -68,6 +73,11 @@ def heredocs(cmd: str):
         i = nxt
 
 
+def _refuses(cmd: str) -> bool:
+    """Whether some heredoc in the command carries a backslash or triple quotes (what the guard refuses)."""
+    return any("\\" in body or '"""' in body or "'''" in body for _word, body in heredocs(cmd))
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -76,9 +86,17 @@ def main() -> int:
     if payload.get("tool_name") != "Bash":
         return 0
     cmd = str((payload.get("tool_input") or {}).get("command") or "")
+    if B:
+        # The session's refusal (if one is pending) ends here: this call is not refused, so it recovered.
+        # Only a call the guard lets through settles; a refused one returns below without reaching this.
+        if "<<" not in cmd or "# heredoc-ok:" in cmd or B.level("heredoc") == "off" or not _refuses(cmd):
+            B.settle("heredoc", payload.get("session_id"))
     if "<<" not in cmd:
         return 0
     if "# heredoc-ok:" in cmd:
+        return 0
+    lvl = B.level("heredoc") if B else "keep"
+    if lvl == "off":
         return 0
 
     for word, body in heredocs(cmd):
@@ -86,14 +104,26 @@ def main() -> int:
         has_triple = '"""' in body or "'''" in body
         if has_backslash or has_triple:
             what = "a backslash" if has_backslash else "triple quotes"
-            print(
-                f"BLOCKED: this heredoc (<<{word}) contains {what}. Escapes do "
-                f"not reliably survive the tool-call -> shell -> interpreter path; "
-                f"the failure surfaces as a syntax error that cannot be true of the "
-                f"code you wrote. Write the content to a file with the Write tool and "
-                f"run the file. (Override for a genuine exception with "
-                f"`# heredoc-ok: <reason>` in the command.)",
-                file=sys.stderr)
+            # The way out comes first: with the reason first and the route last, a session tends to
+            # retry with another heredoc form, a quoted delimiter included, and is blocked again.
+            text = (
+                f"BLOCKED: this heredoc (<<{word}) contains {what}. Do this instead: "
+                f"write the content to a file with the Write tool, then run that file "
+                f"(`python <file>`, `bash <file>`, `git commit -F <file>`). Any other heredoc "
+                f"form is blocked the same way, a quoted delimiter (<<'{word}') included, so "
+                f"do not retry with one. Why: escapes do not reliably survive the tool-call -> "
+                f"shell -> interpreter path, and the failure surfaces as a syntax error that "
+                f"cannot be true of the code you wrote. (Override for a genuine exception with "
+                f"`# heredoc-ok: <reason>` in the command.)")
+            if B:
+                text += " " + B.footer("heredoc")
+            if lvl == "warn":
+                print(B.warn_json(text.replace("BLOCKED", "WARNING (not blocked)", 1)))
+                return 0
+            if B:
+                B.record("heredoc", "triple-quotes" if has_triple and not has_backslash else "backslash",
+                         payload.get("session_id"), "shell", payload=payload)
+            print(text, file=sys.stderr)
             return 2
     return 0
 

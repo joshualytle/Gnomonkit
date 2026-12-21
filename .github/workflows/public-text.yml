@@ -1,4 +1,5 @@
 # Text people write on the public repository: issues, pull request titles and bodies, comments and
+# Why this runs on CI: it scans issue and comment text posted on the public repository, which no local gate can see.
 # reviews. Code reaches the public repository only through signed releases, but this text is posted
 # by hand and is public the moment it is saved, so it is scanned on every create and edit.
 #
@@ -32,10 +33,12 @@ permissions:
 jobs:
   scan:
     if: github.event.repository.private == false
+    # Always GitHub-hosted, never CI_RUNNER_LINUX: it runs only on the public repository (free there) and
+    # answers anyone's posts and forks' pull requests, which must never reach a self-hosted machine.
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

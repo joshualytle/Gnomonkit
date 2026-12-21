@@ -119,6 +119,103 @@ def test_spawn_resolves_name_names_session_and_writes_brief(env):
     assert "sub:beta-site/fix-checkout-totals" in out and "bg42" in out
 
 
+FAKE_GH = r'''import os, subprocess, sys
+a = sys.argv[1:]
+with open(os.path.join(os.environ["FAKE_CLAUDE_STATE"], "gh.log"), "a", encoding="utf-8") as fh:
+    fh.write(" ".join(a) + "\n")
+if a[:2] == ["repo", "clone"]:
+    subprocess.run(["git", "init", "-q", a[3]], check=True)
+elif a[:2] == ["repo", "create"]:
+    subprocess.run(["git", "init", "-q", a[2]], check=True)
+else:
+    sys.exit(3)
+'''
+
+
+def _fake_gh(env, tmp):
+    d = tmp / "ghbin"
+    d.mkdir()
+    (d / "fake_gh.py").write_text(FAKE_GH, encoding="utf-8")
+    (d / "gh.cmd").write_text('@"%s" "%s" %%*\r\n' % (sys.executable, d / "fake_gh.py"), encoding="utf-8")
+    exe = d / "gh"
+    exe.write_text("#!%s\n" % sys.executable + FAKE_GH, encoding="utf-8")
+    exe.chmod(0o755)
+    # A real gh reached by mistake must find no account: a bad token and an empty config folder.
+    return {"PATH": str(d) + os.pathsep + env["env"]["PATH"], "GH_TOKEN": "invalid", "GITHUB_TOKEN": "invalid",
+            "GH_CONFIG_DIR": str(tmp / "ghcfg")}
+
+
+def _gh_log(env):
+    p = Path(env["env"]["FAKE_CLAUDE_STATE"]) / "gh.log"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_new_project_makes_the_folder_and_starts_its_primary(env, tmp_path):
+    rc, out, err = env["run"]("new-project", "gamma-app", "--task", "build the first screen")
+    assert rc == 0, err
+    folder = env["projects"] / "gamma-app"
+    assert (folder / ".git").is_dir()
+    [call] = spawned(env)
+    assert Path(call["cwd"]).resolve() == folder.resolve()
+    assert call["args"][call["args"].index("--name") + 1].startswith("gamma-app:")      # a primary, not a sub
+    assert _gh_log(env) == []                                                            # no GitHub without a flag
+
+
+def test_new_project_creates_a_private_repository_or_clones_one(env, tmp_path):
+    extra = _fake_gh(env, tmp_path)
+    rc, _, err = env["run"]("new-project", "gamma-app", "--task", "first", "--create-repo", env_extra=extra)
+    assert rc == 0, err
+    assert _gh_log(env) == ["repo create gamma-app --private --clone"]
+    rc, _, err = env["run"]("new-project", "delta-app", "--task", "first", "--repo", "someone/delta-app",
+                            env_extra=extra)
+    assert rc == 0, err
+    assert _gh_log(env)[1] == "repo clone someone/delta-app %s" % (env["projects"].resolve() / "delta-app")
+    assert len(spawned(env)) == 2
+
+
+def test_new_project_dry_run_checks_and_makes_nothing(env, tmp_path):
+    rc, out, err = env["run"]("new-project", "gamma-app", "--task", "first", "--create-repo", "--dry-run",
+                              env_extra=_fake_gh(env, tmp_path))
+    assert rc == 0, err
+    assert "would create a new private GitHub repository" in out
+    assert not (env["projects"] / "gamma-app").exists() and spawned(env) == [] and _gh_log(env) == []
+
+
+@pytest.mark.parametrize("name", ["../escape", "a b", "-x", "x.", "", "nul", "a/b", "ALPHA-SHOP"])
+def test_new_project_refuses_a_bad_or_taken_name(env, name):
+    rc, _, err = env["run"]("new-project", name, "--task", "first")
+    assert rc == 2, err
+    assert spawned(env) == [] and sorted(p.name for p in env["projects"].iterdir()) == [
+        "alpha-shop", "alpha-tools", "beta-site"]
+
+
+def test_new_project_without_a_spawn_grant_creates_nothing(env, tmp_path):
+    (env["home"] / "grants.toml").write_text("version = 1\n", encoding="utf-8")
+    rc, _, err = env["run"]("new-project", "gamma-app", "--task", "first", "--create-repo",
+                            env_extra={**_fake_gh(env, tmp_path), "GKTEST_ANONYMOUS": "1"})   # no person: grants apply
+    assert rc == 2 and "refused" in err, err
+    assert not (env["projects"] / "gamma-app").exists() and spawned(env) == [] and _gh_log(env) == []
+    assert "grants add" in err or "grant" in err
+
+
+def test_new_project_at_the_cap_creates_nothing(env):
+    sessions = [bg(1), bg(2)]
+    env["agents"](sessions)
+    recorded(env, *sessions)
+    rc, _, err = env["run"]("new-project", "gamma-app", "--task", "first", "--max", "2")
+    assert rc == 2 and "cap is 2" in err
+    assert not (env["projects"] / "gamma-app").exists() and spawned(env) == []
+
+
+def test_new_project_never_marks_the_folder_trusted(env):
+    env["trust"]({})
+    rc, _, err = env["run"]("new-project", "gamma-app", "--task", "first", env_extra={"GNOMONKIT_TRUST_AUTO": "off"})
+    cfg = Path(env["env"]["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    assert "gamma-app" not in cfg.read_text(encoding="utf-8")
+    if rc != 0:      # refused by Claude Code's folder trust: the folder stays, and the text names the retry
+        assert "spawn gamma-app" in err
+
+
 def test_a_dispatched_session_never_offers_first_run_setup(env):
     assert "GNOMONKIT_NO_ONBOARDING" not in env["env"]
     rc, _, err = env["run"]("spawn", "beta", "--task", "check the build", "--prompt", "Run the build.")
@@ -205,6 +302,30 @@ def test_cap_zero_means_no_cap_and_the_default_is_eight(env):
         assert rc == 2 and "cap is 8" in err, (bad, err)
 
 
+def test_a_retiring_handoff_at_a_full_cap_is_net_zero_but_a_spawn_is_refused(env):
+    """A handoff with --retire replaces one session with another and adds none: it starts the successor, then
+    stops the retired one, so a full cap does not refuse it. A spawn at the same cap is still refused."""
+    sessions = [bg(1), bg(2), bg(3)]
+    env["agents"](sessions)
+    recorded(env, *sessions)
+    # bg01 is the session asking: it is never counted, so two others fill a cap of 2.
+    env["env"]["CLAUDE_CODE_SESSION_ID"] = sessions[0]["sessionId"]
+    rc, _, err = env["run"]("spawn", "beta", "--task", "one more", "--max", "2")
+    assert rc == 2 and "cap is 2" in err
+    assert spawned(env) == []
+    rc, out, err = env["run"]("handoff", "alpha-tools", "--task", "carry on", "--text", "Next: finish it.",
+                              "--retire", "bg01", "--max", "2")
+    assert rc == 0, err
+    assert "retired: bg01" in out
+    assert "net zero" in out
+    assert len(spawned(env)) == 1
+    # Retiring a session that is not the asker and is counted frees its own slot, as before.
+    env["env"]["CLAUDE_CODE_SESSION_ID"] = sessions[1]["sessionId"]
+    rc, _, err = env["run"]("handoff", "alpha-tools", "--task", "again", "--text", "Next: more.",
+                            "--retire", "bg03", "--max", "2", "--name", "alpha-tools:second")
+    assert rc == 0, err
+
+
 def test_an_opened_primary_is_recorded_as_a_tab_and_takes_no_slot(env):
     """A background primary the user opened (a tab shows its session id) is theirs: no slot, a tab from then on."""
     primary = dict(bg(1), name="beta-site:release")
@@ -243,12 +364,78 @@ def test_an_untrusted_folder_is_refused_before_anything_is_written(env):
     assert rc == 0, err
 
 
+def _auto_root(env, auto="true", owners='["example-user"]'):
+    """beta-site as a synthetic repository whose origin is owned by example-user, recorded as not trusted,
+    under a [[trust]] root on the projects folder (trusted, auto as given)."""
+    beta = env["projects"] / "beta-site"
+    (beta / ".git").mkdir()
+    (beta / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (beta / ".git" / "config").write_text(
+        '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/example-user/'
+        'beta-site.git\n', encoding="utf-8")
+    key = G.resolve(beta)
+    env["trust"]({key: {"hasTrustDialogAccepted": False}})
+    grants = env["home"] / "grants.toml"
+    grants.write_text(grants.read_text(encoding="utf-8") + '\n[[trust]]\nroot = "%s"\nlevel = "trusted"\n'
+                      'auto = %s\nowners = %s\n' % (G.resolve(env["projects"]), auto, owners), encoding="utf-8")
+    return key
+
+
+def _recorded(env, key):
+    data = json.loads((Path(env["env"]["CLAUDE_CONFIG_DIR"]) / ".claude.json").read_text(encoding="utf-8"))
+    return data["projects"][key].get("hasTrustDialogAccepted")
+
+
+def _audit(env):
+    p = env["home"] / "trust" / "audit.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def test_spawn_applies_the_users_auto_trust_to_a_qualifying_repository(env):
+    key = _auto_root(env)
+    rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
+    assert rc == 0 and "dispatch would trust it" in out
+    assert _recorded(env, key) is False and spawned(env) == []            # a dry run writes nothing
+    rc, out, err = env["run"]("spawn", "beta", "--task", "check it", "--prompt", "p")
+    assert rc == 0, err
+    assert _recorded(env, key) is True and len(spawned(env)) == 1
+    assert "trusted" in out and "auto" in out
+    [line] = [a for a in _audit(env) if a.get("by") == "dispatch"]
+    assert line.get("event") == "trusted"
+
+
+def test_spawn_does_not_trust_when_auto_is_off(env):
+    key = _auto_root(env, auto="false")
+    rc, _, err = env["run"]("spawn", "beta", "--task", "check it", "--prompt", "p")
+    assert rc == 2 and "not been trusted" in err and "nothing was started" in err
+    assert _recorded(env, key) is False and spawned(env) == []
+    assert "auto setting did not trust it" in err and "auto on" in err     # the reason is shown
+
+
+def test_spawn_does_not_trust_a_repository_whose_owner_is_not_listed(env):
+    key = _auto_root(env, owners='["someone-else"]')
+    rc, _, err = env["run"]("spawn", "beta", "--task", "check it", "--prompt", "p")
+    assert rc == 2 and "not been trusted" in err
+    assert _recorded(env, key) is False and spawned(env) == []
+    [line] = [a for a in _audit(env) if a.get("by") == "dispatch"]
+    assert line.get("event") == "declined"                                 # every decision is logged
+
+
+def test_auto_trust_is_off_when_the_environment_says_so(env):
+    key = _auto_root(env)
+    rc, _, err = env["run"]("spawn", "beta", "--task", "check it", "--prompt", "p",
+                            env_extra={"GNOMONKIT_TRUST_AUTO": "off"})
+    assert rc == 2 and _recorded(env, key) is False and spawned(env) == []
+
+
 def test_every_brief_carries_the_merge_preference(env, tmp_path):
     rc, _, err = env["run"]("spawn", "beta", "--task", "first", "--prompt", "Do it.")
     assert rc == 0, err
     brief = Path(spawned(env)[-1]["args"][1].split(" is in ", 1)[1].split(". Read", 1)[0])
     text = brief.read_text(encoding="utf-8")
     assert "## Merging" in text and "Unless this brief says otherwise, merge your own pull request" in text
+    # the session deletes its own branch as it merges, and never one other open pull requests are stacked on
+    assert "--delete-branch" in text and "gh pr list --base" in text and "closes every open pull request" in text
     profile = tmp_path / "personal.toml"
     profile.write_text('[delivery]\nmerge = "ask-for"\nmerge_ask_for = ["docs/**", "label:release"]\n',
                        encoding="utf-8")
@@ -258,6 +445,13 @@ def test_every_brief_carries_the_merge_preference(env, tmp_path):
     brief = Path(spawned(env)[-1]["args"][1].split(" is in ", 1)[1].split(". Read", 1)[0])
     text = brief.read_text(encoding="utf-8")
     assert "ask the user first" in text and "`docs/**`" in text and "`label:release`" in text
+    assert "--delete-branch" in text
+    profile.write_text('[delivery]\nmerge = "ask"\n', encoding="utf-8")
+    rc, _, err = env["run"]("spawn", "beta", "--task", "third", "--prompt", "Do it.")
+    assert rc == 0, err
+    brief = Path(spawned(env)[-1]["args"][1].split(" is in ", 1)[1].split(". Read", 1)[0])
+    text = brief.read_text(encoding="utf-8")
+    assert "ask the user before merging" in text and "--delete-branch" in text
 
 
 def test_cap_from_setting_and_unreadable_count_fails_closed(env):
@@ -310,27 +504,92 @@ def test_role_model_and_effort_come_from_settings_and_bad_values_are_refused(env
     assert all("extreme" not in c["args"] for c in spawned(env))
 
 
+# ---- #598: a handoff keeps the retiring primary's model -----------------------------------------------------------
+
+MODEL_X = "test-model-x"            # made-up model names: any alias or id dispatch accepts
+MODEL_Y = "test-model-y"
+
+
+def _retiring_primary(env, **fields):
+    old = dict(bg(1), cwd=str(env["projects"] / "alpha-tools"), name="primary:alpha-tools")
+    env["agents"]([old])
+    recorded(env, old, role="primary", **fields)
+    return old
+
+
+def _hand_off(env, *extra, env_extra=None, name="primary:alpha-tools-2"):
+    rc, out, err = env["run"]("handoff", "alpha-tools", "--task", "carry on", "--text", "Next: finish it.",
+                              "--retire", "bg01", "--name", name, *extra, env_extra=env_extra)
+    assert rc == 0, (out, err)
+    return spawned(env)[-1]["args"]
+
+
+def test_a_handoff_starts_the_successor_on_the_retiring_primarys_recorded_model(env):
+    _retiring_primary(env, model=MODEL_X)
+    assert _flag(_hand_off(env), "--model") == MODEL_X
+
+
+def test_a_handoff_reads_the_model_from_the_retiring_primarys_transcript_when_unrecorded(env):
+    old = _retiring_primary(env)
+    folder = Path(env["env"]["CLAUDE_CONFIG_DIR"]) / "projects" / "some-project"
+    folder.mkdir(parents=True)
+    lines = [{"type": "assistant", "message": {"model": MODEL_Y, "usage": {"input_tokens": 5}}},
+             {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}]
+    (folder / (old["sessionId"] + ".jsonl")).write_text("".join(json.dumps(x) + "\n" for x in lines),
+                                                        encoding="utf-8")
+    assert _flag(_hand_off(env), "--model") == MODEL_Y
+
+
+def test_a_handoff_prefers_the_model_the_primary_last_ran_on_over_its_start_model(env):
+    old = _retiring_primary(env, model=MODEL_X)                  # started on X, switched to Y with /model
+    folder = Path(env["env"]["CLAUDE_CONFIG_DIR"]) / "projects" / "some-project"
+    folder.mkdir(parents=True)
+    (folder / (old["sessionId"] + ".jsonl")).write_text(
+        json.dumps({"type": "assistant", "message": {"model": MODEL_Y, "usage": {"input_tokens": 5}}}) + "\n",
+        encoding="utf-8")
+    assert _flag(_hand_off(env), "--model") == MODEL_Y
+
+
+def test_a_handoff_model_named_on_the_call_or_set_for_primaries_wins(env):
+    _retiring_primary(env, model=MODEL_X)
+    assert _flag(_hand_off(env, "--model", MODEL_Y), "--model") == MODEL_Y
+    _retiring_primary(env, model=MODEL_X)
+    args = _hand_off(env, env_extra={"GNOMONKIT_DISPATCH_PRIMARY_MODEL": MODEL_Y}, name="primary:alpha-tools-3")
+    assert _flag(args, "--model") == MODEL_Y
+
+
+def test_a_started_session_records_its_model_for_the_next_handoff(env):
+    rc, _, err = env["run"]("spawn", "beta", "--task", "lead it", "--role", "primary", "--model", MODEL_X)
+    assert rc == 0, err
+    store = json.loads((env["home"] / "dispatch" / "roles.json").read_text(encoding="utf-8"))
+    assert [r.get("model") for r in store.values() if r.get("role") == "primary"] == [MODEL_X]
+
+
 def test_dry_run_reports_folder_trust(env):
-    beta = str(env["projects"] / "beta-site")
+    # Keys as Claude Code writes and looks them up: the real path, forward slashes, letter for letter.
+    beta = G.resolve(env["projects"] / "beta-site")
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert rc == 0 and "folder trust: unknown" in out
     env["trust"]({beta: {"hasTrustDialogAccepted": False}})
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert rc == 0 and "NOT accepted" in out and "accept the trust prompt" in out
     # A trusted parent covers a plain subfolder, but not a git repository.
-    env["trust"]({str(env["projects"]): {"hasTrustDialogAccepted": True}})
+    env["trust"]({G.resolve(env["projects"]): {"hasTrustDialogAccepted": True}})
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert "folder trust: accepted" in out
     (env["projects"] / "beta-site" / ".git").mkdir()
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert "NOT accepted" in out
-    # The folder itself counts, whatever the separators and (on Windows) the case.
-    exact = beta.replace("\\", "/")
-    env["trust"]({(exact.upper() if os.name == "nt" else exact) + "/": {"hasTrustDialogAccepted": True}})
+    # The folder itself counts under its exact key...
+    env["trust"]({beta: {"hasTrustDialogAccepted": True}})
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert rc == 0 and "folder trust: accepted" in out
+    # ...and not spelled another way, which claude --bg does not find (another case, a trailing slash).
+    env["trust"]({(beta.upper() if os.name == "nt" else beta) + "/": {"hasTrustDialogAccepted": True}})
+    rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
+    assert rc == 0 and "NOT accepted" in out and "letter for letter" in out
     # A sibling whose name only starts the same is not covered.
-    env["trust"]({str(env["projects"] / "beta"): {"hasTrustDialogAccepted": True}})
+    env["trust"]({G.resolve(env["projects"]) + "/beta": {"hasTrustDialogAccepted": True}})
     rc, out, _ = env["run"]("spawn", "beta", "--task", "t", "--prompt", "p", "--dry-run")
     assert "NOT accepted" in out
 
@@ -343,14 +602,61 @@ def test_handoff_seeds_fresh_session_and_retires_old(env):
     assert rc == 0, err                       # the retiring session's slot is handed over
     [call] = spawned(env)
     args = call["args"]
-    assert args[args.index("--name") + 1] == "alpha-tools:finish-export"
+    assert args[args.index("--name") + 1] == "alpha-tools:main-v2"   # numbered, not named for the task
     brief = Path(args[1].split(" is in ", 1)[1].split(". Read", 1)[0])
     text = brief.read_text(encoding="utf-8")
-    assert text.startswith("# Handoff") and "Add the JSON writer." in text and "finish the export" in text
+    assert "# Handoff" in text and "Add the JSON writer." in text and "finish the export" in text
     assert "-handoff-" in brief.name
     stops = [c["args"] for c in env["calls"]() if c["args"][:1] == ["stop"]]
     assert stops == [["stop", "bg01"]]
     assert "retired: bg01" in out
+
+
+def _retired_record(env, key):
+    return json.loads((env["home"] / "dispatch" / "roles.json").read_text(encoding="utf-8"))[key]
+
+
+def test_a_handoff_that_stops_a_primary_renames_its_record_retired(env):
+    """_mark_stopped: the stopped primary's record is retired and loses its star."""
+    alpha = str((env["projects"] / "alpha-tools").resolve())
+    primary = dict(bg(1), cwd=alpha, name="alpha-tools:main-v1")
+    env["agents"]([primary])
+    recorded(env, primary, role="primary", title="★ alpha-tools v1")
+    rc, _, err = env["run"]("handoff", "alpha-tools", "--task", "carry on", "--text", "Next: tag it.",
+                            "--retire", "bg01")
+    assert rc == 0, err
+    rec = _retired_record(env, "bg01")
+    assert rec["retired"] and rec["stopped_by"] == "retire"
+    assert rec["title"] == "alpha-tools v1 (retired)"
+
+
+def test_a_handoff_that_retires_a_tab_renames_its_record_retired(env):
+    """_mark_retired: a tab is not stopped, but its record is retired and renamed the same way."""
+    alpha = str((env["projects"] / "alpha-tools").resolve())
+    primary = dict(bg(1), cwd=alpha, name="alpha-tools:main-v1")
+    tab = {"pid": 300, "cwd": alpha, "kind": "interactive", "sessionId": primary["sessionId"],
+           "name": primary["name"], "status": "idle", "state": "idle"}
+    env["agents"]([primary, tab])
+    recorded(env, primary, role="primary", title="★ alpha-tools v1")
+    rc, out, err = env["run"]("handoff", "alpha-tools", "--task", "carry on", "--text", "Next: tag it.",
+                              "--retire", "bg01")
+    assert rc == 0, err
+    assert "a tab, so nothing was stopped" in out
+    rec = _retired_record(env, "bg01")
+    assert rec["retired"] and rec["retired_by"] == "handoff"
+    assert rec["title"] == "alpha-tools v1 (retired)"
+
+
+def test_a_retired_primary_with_no_title_gets_the_phone_form_not_its_name(env):
+    """A legacy record without a title is renamed from what its phone title would have been."""
+    alpha = str((env["projects"] / "alpha-tools").resolve())
+    primary = dict(bg(1), cwd=alpha, name="alpha-tools:main-v1")
+    env["agents"]([primary])
+    recorded(env, primary, role="primary", project=alpha, title=None)
+    rc, _, err = env["run"]("handoff", "alpha-tools", "--task", "carry on", "--text", "Next: tag it.",
+                            "--retire", "bg01")
+    assert rc == 0, err
+    assert _retired_record(env, "bg01")["title"] == "alpha-tools v1 (retired)"
 
 
 def test_handoff_without_content_is_refused(env):
@@ -480,6 +786,8 @@ def test_work_dry_run_comments_nothing_and_closed_or_missing_items_are_refused(w
 
 def test_a_refused_spawn_or_handoff_with_work_asks_github_nothing(work_env):
     env, gh = work_env, work_env["gh"]
+    detached = env["run"]                                    # a detached child: no person, so the grants apply
+    env["run"] = lambda *a, **k: detached(*a, env_extra={**k.pop("env_extra", {}), "GKTEST_ANONYMOUS": "1"}, **k)
     grants = env["home"] / "grants.toml"
     allow = grants.read_text(encoding="utf-8")
     beta = G.resolve(env["projects"] / "beta-site")
@@ -520,6 +828,9 @@ def test_a_name_or_role_refusal_with_work_asks_github_nothing(work_env):
     assert rc == 2 and "already running" in err
     rc, _, err = env["run"]("spawn", "beta", "--role", "primary", "--task", "hotfix", *work)
     assert rc == 2 and "already has a primary running" in err
+    asked = env["run"]                                       # the project's own primary: allowed by role, so the grants decide
+    env["run"] = lambda *a, **k: asked(*a, env_extra={**k.pop("env_extra", {}), "CLAUDE_CODE_SESSION_ID": "0000-52",
+                                                     "CLAUDECODE": "1"}, **k)
     grants = env["home"] / "grants.toml"                                 # spawn and handoff, but no stop
     grants.write_text(grants.read_text(encoding="utf-8").replace('"stop", ', "").replace(', "stop"', ""),
                       encoding="utf-8")
@@ -556,3 +867,54 @@ def test_no_remote_control_without_the_setting_or_with_nonessential_traffic_off(
                               env_extra={"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
     assert rc == 0, err
     assert "--remote-control" not in spawned(env)[-1]["args"]
+
+
+def _brief_of(call):
+    return Path(call["args"][1].split(" is in ", 1)[1].split(". Read", 1)[0]).read_text(encoding="utf-8")
+
+
+def test_a_primary_brief_carries_the_orchestrating_rules_and_a_sub_brief_does_not(env):
+    rc, _, err = env["run"]("spawn", "beta", "--role", "primary", "--task", "run the project", "--prompt", "Go.")
+    assert rc == 0, err
+    text = _brief_of(spawned(env)[-1])
+    assert "Keep this primary's context for orchestrating" in text
+    assert "No source reading and no fixes" in text and "VERDICT: clean" in text and "hard line" in text
+    rc, _, err = env["run"]("spawn", "beta", "--task", "fix one thing", "--prompt", "Go.")
+    assert rc == 0, err
+    assert "Keep this primary's context" not in _brief_of(spawned(env)[-1])
+
+
+def test_a_primary_handoff_brief_carries_the_orchestrating_rules(env):
+    beta = str((env["projects"] / "beta-site").resolve())
+    primary = dict(bg(1), cwd=beta, name="beta-site:main-v1")
+    env["agents"]([primary])
+    recorded(env, primary, role="primary")
+    rc, _, err = env["run"]("handoff", "beta", "--task", "carry on", "--text", "Next: merge it.", "--retire", "bg01")
+    assert rc == 0, err
+    text = _brief_of(spawned(env)[-1])
+    assert "# Handoff" in text and "Next: merge it." in text
+    assert "Keep this primary's context for orchestrating" in text
+
+
+def test_a_primary_handoff_brief_carries_the_takeover_first_turn_steps_and_a_spawn_brief_does_not(env):
+    beta = str((env["projects"] / "beta-site").resolve())
+    primary = dict(bg(1), cwd=beta, name="beta-site:main-v1")
+    env["agents"]([primary])
+    recorded(env, primary, role="primary")
+    rc, _, err = env["run"]("handoff", "beta", "--task", "carry on", "--text", "Next: merge it.", "--retire", "bg01")
+    assert rc == 0, err
+    text = _brief_of(spawned(env)[-1])
+    assert "Taking over: your first turn" in text
+    assert "every one updated since the handoff" in text and "not limit them to the pages" in text
+    assert "board" in text and "idle or waiting" in text and "nothing to route" in text
+    rc, _, err = env["run"]("spawn", "beta", "--role", "primary", "--task", "run the project", "--prompt", "Go.")
+    assert rc == 0, err
+    assert "Taking over" not in _brief_of(spawned(env)[-1])
+    rc, _, err = env["run"]("handoff", "beta", "--task", "side job", "--text", "Do it.")
+    assert rc == 0, err
+    assert "Taking over" not in _brief_of(spawned(env)[-1])
+
+
+def test_the_skill_documents_the_takeover_checklist():
+    skill = (ROOT / "plugins" / "interjector" / "skills" / "session-dispatch" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Taking over as primary" in skill and "nothing to route" in skill

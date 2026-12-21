@@ -1,7 +1,7 @@
 {
   "name": "supply-chain",
   "description": "Gnomonkit supply-chain: review what a dependency update actually changes. Downloads the released artifacts (npm tarball, PyPI sdist or wheel, crate, pub archive) for the old and new version, verifies their digests, reads them in memory without running anything, diffs them file by file and runs deterministic rules over what was added. A new-committer check says which changes come from an author new to the project and what they touched. Two entry points over one engine: patch review (a bump in this repo's lockfile or manifest) and release review (a package and version range). Standard library only; an optional local-model summary is off by default.",
-  "version": "1.0.5",
+  "version": "1.0.10",
   "userConfig": {
     "ollama_url": {
       "type": "string",

@@ -80,7 +80,7 @@ def _gh_argv() -> list[str]:
 def gh(*args: str) -> str:
     try:
         r = subprocess.run(_gh_argv() + list(args), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60)
+                           errors="replace", timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except FileNotFoundError:
         raise Refused("the GitHub CLI (gh) is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:

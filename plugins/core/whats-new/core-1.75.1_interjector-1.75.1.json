@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.75.1",
+    "interjector": "1.75.1"
+   },
+   "date": "2026-12-05",
+   "note": "The folder permissions monitor says when a project's work list is out of date instead of counting old items, keeps a stuck project's age across a missed check, and reports a project whose folder moved."
+  }
+ ]
+}

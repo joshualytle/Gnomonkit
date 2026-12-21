@@ -208,7 +208,14 @@ def compute(root, cfg=None, now=None):
                 if 0 <= i < len(hist):
                     cand = hist[i][0]
                     ents = src_all if cand == source else _entries(root, cand)
-                    if {p: v for p, v in ents.items() if allowed(p, manifest)} == pub:
+                    # Compare with the manifest the candidate itself held: a later manifest that
+                    # publishes more would never match the release that was built before it.
+                    own = _blobs(root, [cand + ":release/public-manifest.txt"])[cand + ":release/public-manifest.txt"]
+                    try:
+                        cand_manifest = load_manifest(own) if own else manifest
+                    except GapError:
+                        cand_manifest = manifest
+                    if {p: v for p, v in ents.items() if allowed(p, cand_manifest)} == pub:
                         base, exact = cand, True
                         break
 

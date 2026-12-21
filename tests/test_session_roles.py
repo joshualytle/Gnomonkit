@@ -84,17 +84,15 @@ state = os.environ["FAKE_CLAUDE_STATE"]
 args = sys.argv[1:]
 with open(os.path.join(state, "gh_calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
-assert args[:2] == ["pr", "view"] and args[3] == "--json" and args[4] in ("state", "url") and len(args) == 5, args
+assert args[:2] == ["pr", "view"] and args[3] == "--json" and args[4] in ("state", "url", "state,url") and len(args) == 5, args
 with open(os.path.join(state, "prs.json"), encoding="utf-8") as fh:
     states = json.load(fh)
 num = re.search(r"(\d+)$", args[2]).group(1)    # a number, or a URL ending in one
 if num not in states:
     sys.exit(1)
-if args[4] == "url":
-    out = {"url": "https://github.com/example-org/%s/pull/%s" % (os.path.basename(os.getcwd()), num)}
-else:
-    out = {"state": states[num]}
-sys.stdout.write(json.dumps(out))
+full = {"url": "https://github.com/example-org/%s/pull/%s" % (os.path.basename(os.getcwd()), num),
+        "state": states[num]}
+sys.stdout.write(json.dumps({k: full[k] for k in args[4].split(",")}))
 '''
 
 SCRUB = ("GNOMONKIT_", "CLAUDE_PLUGIN_OPTION_")
@@ -313,7 +311,7 @@ def test_a_primary_keeps_its_plain_title_and_there_is_one_per_project(env):
     assert env["roles"]()["bg42"]["role"] == "primary"
     env["agents"]([bg(42, "demo-repo:release", env["demo"], "busy", id="bg42")])
     rc, _, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--task", "hotfix")
-    assert rc == 2 and "already has a primary running" in err and "bg42" in err
+    assert rc == 2 and "already has a primary running" in err and "bg42" in err and "list --all" in err
     assert len(spawned(env)) == 1
     rc, _, err = env["run"]("spawn", "other-repo", "--role", "primary", "--task", "release")
     assert rc == 0, err                                                  # another project's primary is fine
@@ -327,7 +325,7 @@ def test_handoff_takes_the_role_of_the_session_it_retires(env):
     rc, out, err = env["run"]("handoff", "demo-repo", "--task", "finish export", "--retire", "bg01", stdin=body)
     assert rc == 0, err
     call = spawned(env)[-1]
-    assert call[call.index("--name") + 1] == "demo-repo:finish-export" and "role: primary" in out
+    assert call[call.index("--name") + 1] == "demo-repo:main-v2" and "role: primary" in out
     assert stops(env) == [["stop", "bg01"]]
     assert env["roles"]()["bg42"]["role"] == "primary"
 
@@ -374,7 +372,7 @@ def test_handoff_without_retire_is_a_sub_unless_asked(env):
     rc, _, err = env["run"]("handoff", "other-repo", "--task", "main line", "--role", "primary",
                             stdin="## Do\nIt.\n")
     assert rc == 0, err
-    assert spawned(env)[-1][spawned(env)[-1].index("--name") + 1] == "other-repo:main-line"
+    assert spawned(env)[-1][spawned(env)[-1].index("--name") + 1] == "other-repo:main-v1"
 
 
 # ---- the naming scheme ---------------------------------------------------------------------------
@@ -473,7 +471,7 @@ def test_a_running_session_holding_the_name_is_refused_unless_replace(env):
     env["agents"]([bg(7, "sub:demo-repo/review", env["demo"])])
     transcript = env["chat"](7, env["demo"], user("synthetic"), reply("synthetic reply"))
     rc, _, err = env["run"]("spawn", "demo-repo", "--task", "review")
-    assert rc == 2 and "already running" in err and "--replace" in err
+    assert rc == 2 and "already running" in err and "--replace" in err and "SendMessage" in err
     assert spawned(env) == []
     rc, out, err = env["run"]("spawn", "demo-repo", "--task", "review", "--replace", "--dry-run")
     assert rc == 0 and "would replace" in out and stops(env) == [] and spawned(env) == []
@@ -720,6 +718,7 @@ def only_grant(env, actions):
 
 def test_the_spawn_grant_lets_dispatch_park_the_primary_it_started(env):
     only_grant(env, ["spawn"])                     # no stop grant: parking its own start needs none
+    env["roles"]({"tab1": rec("primary", env["demo"].parent / "elsewhere", "demo-repo:planning", sessionId=sid(1))})
     env["agents"]([tab(1, "demo-repo:planning", env["demo"], "busy")])
     env["put"]("on_bg.json", bg(42, "demo-repo:release", env["demo"], id="bg42"))
     env["chat"](42, env["demo"], user("synthetic brief pointer"), reply("Read the brief; starting."))
@@ -740,6 +739,7 @@ def test_the_spawn_grant_lets_dispatch_park_the_primary_it_started(env):
 
 def test_the_spawn_grant_does_not_stop_other_sessions(env):
     only_grant(env, ["spawn", "handoff"])
+    env["roles"]({"tab1": rec("primary", env["demo"].resolve(), "demo-repo:planning", sessionId=sid(1))})
     env["agents"]([tab(1, "demo-repo:planning", env["demo"], "busy"), bg(5, "demo-repo:old-work", env["demo"])])
     rc, _, err = env["run"]("stop", "bg05", cwd=env["demo"], CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=sid(1))
     assert rc == 2 and "may not stop the session" in err and stops(env) == []
@@ -762,6 +762,34 @@ def test_handoff_from_a_primary_tab_retires_it_without_a_stop(env):
     rc, out, err = env["run"]("list", "--json", **inside)
     assert rc == 0, err
     assert {x["name"]: x["role"] for x in json.loads(out)} == {"demo-repo:audit": "retired", "demo-repo:main": "primary"}
+
+
+def test_handoff_retiring_an_ended_opened_primary_says_it_had_ended(env):
+    """A background primary once opened in a tab (recorded client "tab") that has since ended: there is no tab
+    to close and nothing to stop, so the output says it had already ended and asks nothing of the user."""
+    only_grant(env, ["spawn", "handoff"])            # no stop grant: nothing is stopped
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:audit", sessionId=sid(5),
+                              client="tab", bg=False, opened="2026-01-01T00:00:00Z")})
+    env["agents"]([stopped(5, "demo-repo:audit", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "main", "--retire", "bg05",
+                              stdin="## Next\nCarry on.\n", cwd=env["demo"], CLAUDECODE="1",
+                              CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    assert stops(env) == []
+    assert "demo-repo:audit (bg05) had already ended, so nothing was stopped" in out
+    assert "tab" not in out.split("retired", 1)[1].splitlines()[0]
+    r = env["roles"]()
+    assert r["bg05"]["retired"] and r["bg05"]["retired_by"] == "handoff"
+
+
+def test_handoff_retiring_an_ended_background_primary_stops_nothing(env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:release", sessionId=sid(5))})
+    env["agents"]([stopped(5, "demo-repo:release", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "next", "--retire", "bg05",
+                              stdin="## Next\nTag it.\n")
+    assert rc == 0, err
+    assert stops(env) == [] and "demo-repo:release (bg05) had already ended, so nothing was stopped" in out
+    assert env["roles"]()["bg05"]["retired_by"] == "handoff"
 
 
 # ---- a primary as a VS Code tab ------------------------------------------------------------------
@@ -902,6 +930,8 @@ def test_a_primary_brief_keeps_it_in_the_project_and_its_first_turn_short(env):
     assert "EnterWorktree" in tab and "This session belongs in" in tab and "End your first turn" not in tab
     sub = brief()                     # the guard refuses EnterWorktree in a sub too, so its brief says so up front
     assert "Don't run EnterWorktree" in sub and "git worktree add" in sub
+    assert "Call EnterWorktree first".lower() in sub.lower() or "call EnterWorktree first" in sub   # the harness message is named (#800)
+    assert "inside a linked git worktree" in sub and "Do not call EnterWorktree to satisfy it" in sub
     assert "You are the primary session" not in sub and "End your first turn" not in sub
 
 
@@ -971,6 +1001,11 @@ def test_list_names_the_routes_for_a_running_primary(env):
 # ---- finished subs -------------------------------------------------------------------------------
 def finished_setup(env):
     demo = env["demo"].resolve()
+    # A merged state is remembered by repository and number: the folder names its repository by its one remote.
+    for a in (["init", "-q", str(demo)], ["-C", str(demo), "remote", "add", "origin",
+                                          "https://github.com/example-org/demo-repo.git"]):
+        subprocess.run(["git", *a], check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     env["roles"]({
         "bg01": rec("sub", demo, "sub:release/done-idle", done="2026-01-01T01:00:00Z"),
         "bg02": rec("sub", demo, "sub:release/pr-merged", pr="17"),
@@ -979,7 +1014,7 @@ def finished_setup(env):
         "bg05": rec("sub", demo, "sub:release/asking", done="2026-01-01T01:00:00Z"),
         "bg06": rec("primary", demo, "demo-repo:release", done="2026-01-01T01:00:00Z"),
         "bg07": rec("sub", demo, "sub:release/a-tab", done="2026-01-01T01:00:00Z", sessionId=sid(7)),
-        "bg08": rec("sub", demo, "sub:release/waiting", done="2026-01-01T01:00:00Z"),
+        "bg08": rec("sub", demo, "sub:release/waiting"),        # never reported done: its prompt is real work
         "bg09": rec("sub", demo, "sub:release/gone", done="2026-01-01T01:00:00Z"),
         "bg10": rec("sub", demo, "sub:release/working"),
     })
@@ -1022,7 +1057,8 @@ def test_stop_finished_stops_only_finished_subs(env):
     assert sorted(x["session"] for x in lines) == ["bg01", "bg02"] and {x["result"] for x in lines} == {"stopped"}
     assert env["roles"]()["bg01"]["stopped_by"] == "auto-stop"
     gh = [c["args"] for c in gh_calls(env)]
-    assert sorted(a[2] for a in gh if a[4] == "state") == ["17", "17", "18", "18"]   # once a pass each
+    # once a pass each, except that a merged pull request is asked about once only: its state cannot change
+    assert sorted(a[2] for a in gh if a[4].startswith("state")) == ["17", "18", "18"]
     n = len(stops(env))
     assert env["run"]("stop-finished")[0] == 0 and len(stops(env)) == n   # stopped once, not again
 
@@ -1118,9 +1154,9 @@ def test_stop_finished_asks_the_grants_inside_a_session(env):
     env["roles"]({"bg01": rec("sub", env["demo"].resolve(), "sub:release/done-idle", done="2026-01-01T01:00:00Z")})
     env["agents"]([bg(1, "sub:release/done-idle", env["demo"]), tab(2, "demo-repo:release", env["demo"], "busy")])
     env["chat"](1, env["demo"], user("synthetic"), reply("Reported."))
-    (env["home"] / "grants.toml").unlink()
+    (env["home"] / "grants.toml").write_text("version = 1\n", encoding="utf-8")   # "none": grants nothing
     inside = dict(cwd=env["demo"], CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=sid(2))
-    rc, out, err = env["run"]("stop-finished", "--json", **inside)          # no grants file: default deny
+    rc, out, err = env["run"]("stop-finished", "--json", **inside)          # empty grants file: deny
     assert rc == 0, err
     [row] = json.loads(out)
     assert row["action"] == "refused" and "grants refused the stop" in row["reason"] and stops(env) == []
@@ -1450,3 +1486,880 @@ def test_the_link_goes_through_the_code_command_where_it_is_found(env):
     assert code[0] == "code" and opened[:2] == ["code", "--open-url"]
     assert link_query(opened[2]) == {"session": one_shots(env)[0][0][2]}
     assert "Nothing to press" in out
+
+
+# ---- the shared stop classifier (roles.stop_reason): the cases beyond a finished sub ------------------
+GRACE0 = {"GNOMONKIT_DISPATCH_ORPHAN_GRACE_MINUTES": "0"}
+
+
+def dry_rows(env, **extra):
+    rc, out, err = env["run"]("stop-finished", "--dry-run", "--json", **extra)
+    assert rc == 0, err
+    return {r["key"]: r for r in json.loads(out)}
+
+
+def test_a_done_sub_stuck_on_a_prompt_is_stopped_unless_something_new_reached_it(env):
+    demo = env["demo"].resolve()
+    env["roles"]({"bg01": rec("sub", demo, "sub:release/stuck", done="2026-01-01T01:00:00Z"),
+                  "bg02": rec("sub", demo, "sub:release/stuck-after-new", done="2026-01-01T01:00:00Z"),
+                  "bg03": rec("sub", demo, "sub:release/prompt-not-done")})
+    env["agents"]([bg(1, "sub:release/stuck", env["demo"], "waiting"),
+                   bg(2, "sub:release/stuck-after-new", env["demo"], "waiting"),
+                   bg(3, "sub:release/prompt-not-done", env["demo"], "waiting")])
+    env["chat"](1, env["demo"], at(user("brief"), "2026-01-01T00:30:00Z"),
+                at(reply("Reported."), "2026-01-01T00:59:00Z"))
+    env["chat"](2, env["demo"], at(user("brief"), "2026-01-01T00:30:00Z"),
+                at(reply("Reported."), "2026-01-01T00:59:00Z"),
+                peer("One more: rename the file.", "2026-01-01T01:30:00Z"),
+                at(reply("On it.", mid="msg-2"), "2026-01-01T01:31:00Z"))
+    env["chat"](3, env["demo"], user("brief"), reply("Working."))
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "would stop" and rows["bg01"]["kind"] == "done-blocked"
+    assert "permission prompt" in rows["bg01"]["reason"]
+    assert rows["bg02"]["action"] == "skip" and rows["bg03"]["action"] == "skip"
+    assert rows["bg03"]["reason"] == "waiting on the user"
+    rc, out, err = env["run"]("stop-finished")
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg01"]]
+    r = env["roles"]()
+    assert r["bg01"]["stopped_as"] == "done-blocked" and not r["bg01"].get("merged")
+    assert r["bg02"]["done"] is None                                   # the new work took its done back
+    assert only_list_start_and_stop(env)
+
+
+HANDOFF_MS = 1767229195000              # 2026-01-01T00:59:55Z: the successor starts just before the retire mark
+
+
+def retired_setup(env, successor=True):
+    demo = env["demo"].resolve()
+    store = {"bg01": rec("primary", demo, "demo-repo:main-v1", sessionId=sid(1), client="tab", bg=False,
+                         opened="2026-01-01T00:10:00Z", retired="2026-01-01T01:00:00Z", retired_by="handoff")}
+    agents = [bg(1, "demo-repo:main-v1", env["demo"])]
+    if successor:                       # started by the handoff, seconds before the retire mark
+        store["bg02"] = rec("primary", demo, "demo-repo:main-v2", sessionId=sid(2))
+        agents.append(bg(2, "demo-repo:main-v2", env["demo"], "busy", startedAt=HANDOFF_MS))
+    env["roles"](store)
+    env["agents"](agents)
+    env["chat"](1, env["demo"], at(user("brief"), "2026-01-01T00:00:00Z"),
+                at(user("Hand off to a fresh session."), "2026-01-01T00:50:00Z"),
+                at(reply("Handed off; main-v2 runs."), "2026-01-01T01:00:30Z"))
+    if successor:                       # the successor has read its brief: it finished a reply
+        env["chat"](2, env["demo"], at(user("handoff brief"), "2026-01-01T01:00:10Z"),
+                    at(reply("Took over from main-v1."), "2026-01-01T01:02:00Z"))
+    return agents
+
+
+def _iso_ago(minutes):
+    import datetime as _dt
+    t = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(minutes=minutes)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_a_retired_opened_primary_is_stopped_once_its_successor_runs(env):
+    retired_setup(env)
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "would stop" and rows["bg01"]["kind"] == "retired"
+    assert "demo-repo:main-v2" in rows["bg01"]["reason"]
+    assert "bg02" not in rows                                          # the current primary: never even a row
+    rc, out, err = env["run"]("stop-finished")
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg01"]]
+    r = env["roles"]()
+    assert r["bg01"]["stopped_by"] == "auto-stop" and r["bg01"]["stopped_as"] == "retired"
+    assert not r["bg02"].get("stopped")
+    assert [x["kind"] for x in env["audit"]() if x.get("event") == "auto-stop"] == ["retired"]
+    assert only_list_start_and_stop(env)
+
+
+def test_a_retired_primary_is_kept_without_a_successor_or_with_new_work(env):
+    retired_setup(env, successor=False)
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and "no successor" in rows["bg01"]["reason"]
+    retired_setup(env)
+    env["chat"](1, env["demo"], at(user("brief"), "2026-01-01T00:00:00Z"),
+                at(reply("Handed off."), "2026-01-01T01:00:30Z"),
+                at(user("Also check the build."), _iso_ago(5)),
+                at(reply("Checked.", mid="msg-2"), _iso_ago(4)))
+    rows = dry_rows(env)                # the user typed into it minutes ago: it waits orphan_grace_minutes
+    assert rows["bg01"]["action"] == "skip" and "typed into it" in rows["bg01"]["reason"]
+    assert stops(env) == []
+    rows = dry_rows(env, GNOMONKIT_DISPATCH_ORPHAN_GRACE_MINUTES="1")   # past the grace: stopped
+    assert rows["bg01"]["action"] == "would stop" and rows["bg01"]["kind"] == "retired"
+    env["chat"](1, env["demo"], at(user("brief"), "2026-01-01T00:00:00Z"),
+                at(reply("Handed off."), "2026-01-01T01:00:30Z"),
+                peer("Unread note from a sub.", _iso_ago(1)))
+    rows = dry_rows(env)                # something waits for it to read: never stopped mid-message
+    assert rows["bg01"]["action"] == "skip" and "after its last reply" in rows["bg01"]["reason"]
+
+
+def test_a_retired_primary_that_other_sessions_messaged_after_the_handoff_is_still_stopped(env):
+    """Subs and the successor keep messaging a retired primary for a while; the retired-primary hook forwards
+    what it gets. Those messages, answered, no longer keep it running for ever."""
+    retired_setup(env)
+    env["chat"](1, env["demo"], at(user("brief"), "2026-01-01T00:00:00Z"),
+                at(reply("Handed off."), "2026-01-01T01:00:30Z"),
+                peer("Sub report: merged.", _iso_ago(30)),
+                at(reply("Forwarded to main-v2.", mid="msg-2"), _iso_ago(29)))
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "would stop" and rows["bg01"]["kind"] == "retired"
+    rc, _, err = env["run"]("stop-finished")
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg01"]]
+
+
+def test_a_retired_primary_waits_until_its_successor_holds_the_state(env):
+    retired_setup(env)
+    env["chat"](2, env["demo"], at(user("handoff brief"), "2026-01-01T01:00:10Z"))   # no reply yet
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and "has not finished its first reply" in rows["bg01"]["reason"]
+    agents = retired_setup(env)
+    demo = env["demo"].resolve()
+    store = env["roles"]()
+    store["bg03"] = rec("sub", demo, "sub:main-v1/lint", parent="demo-repo:main-v1", parent_id=sid(1),
+                        sessionId=sid(3))
+    env["roles"](store)
+    env["agents"](agents + [bg(3, "sub:main-v1/lint", env["demo"], "busy")])
+    rows = dry_rows(env)                # a running sub still reports to it: not stopped
+    assert rows["bg01"]["action"] == "skip" and "still reports to it" in rows["bg01"]["reason"]
+    assert "sub:main-v1/lint" in rows["bg01"]["reason"]
+    store["bg03"]["parent"], store["bg03"]["parent_id"] = "demo-repo:main-v2", sid(2)    # carried over
+    env["roles"](store)
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "would stop"
+    assert stops(env) == []
+
+
+def test_a_retired_primary_open_in_a_tab_or_working_is_never_stopped(env):
+    agents = retired_setup(env)
+    env["agents"](agents + [tab(1, "demo-repo:main-v1", env["demo"])])     # the same session, open in a tab
+    assert "bg01" not in dry_rows(env)
+    agents[0] = bg(1, "demo-repo:main-v1", env["demo"], "busy")
+    env["agents"](agents)
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and rows["bg01"]["reason"] == "busy"
+    rc, _, err = env["run"]("stop-finished")
+    assert rc == 0, err
+    assert stops(env) == []
+
+
+def test_the_successor_is_the_primary_started_for_the_handoff_not_an_older_one(env):
+    import datetime as _dt
+    agents = retired_setup(env)               # bg02, started long before the handoff, has replied
+    t = _dt.datetime(2026, 1, 1, 1, 0, 5, tzinfo=_dt.timezone.utc).timestamp()
+    store = env["roles"]()
+    store["bg03"] = rec("primary", env["demo"].resolve(), "demo-repo:main-v3", sessionId=sid(3))
+    env["roles"](store)
+    env["agents"](agents + [bg(3, "demo-repo:main-v3", env["demo"], "busy", startedAt=int(t * 1000))])
+    env["chat"](3, env["demo"], at(user("handoff brief"), "2026-01-01T01:00:10Z"))       # not replied yet
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and "main-v3 has not finished its first reply" in rows["bg01"]["reason"]
+
+
+def test_an_older_primary_that_replied_is_not_taken_for_the_successor(env):
+    """The successor the handoff started is gone; an older primary of the project still runs and has replied.
+    The retired primary is kept: nothing started for its handoff holds its state."""
+    agents = retired_setup(env)
+    agents[1] = bg(2, "demo-repo:main-v2", env["demo"], "busy", startedAt=1000)      # long before the handoff
+    env["agents"](agents)
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and "no primary started for its handoff" in rows["bg01"]["reason"]
+    agents[1] = bg(2, "demo-repo:main-v2", env["demo"], "busy")                     # no start time at all
+    agents[1].pop("startedAt")
+    env["agents"](agents)
+    assert dry_rows(env)["bg01"]["action"] == "skip"
+
+
+def test_a_retired_primary_whose_transcript_cannot_be_read_is_kept(env):
+    retired_setup(env)
+    env["chat"](1, env["demo"]).unlink()
+    rows = dry_rows(env)
+    assert rows["bg01"]["action"] == "skip" and "transcript can't be read" in rows["bg01"]["reason"]
+
+
+def orphan_setup(env, parent_retired=True, parent_running=False, parent=True):
+    demo = env["demo"].resolve()
+    store = {"bg01": rec("primary", demo, "demo-repo:main-v1", sessionId=sid(1),
+                         retired="2026-01-01T01:00:00Z" if parent_retired else None,
+                         stopped="2026-01-01T01:00:00Z" if parent_retired else None),
+             "bg02": rec("primary", demo, "demo-repo:main-v2", sessionId=sid(2)),
+             "bg03": rec("sub", demo, "sub:main-v1/lint", sessionId=sid(3),
+                         **({"parent": "demo-repo:main-v1", "parent_id": sid(1)} if parent else {}))}
+    agents = [bg(2, "demo-repo:main-v2", env["demo"], "busy"), bg(3, "sub:main-v1/lint", env["demo"])]
+    if parent_running:
+        agents.append(bg(1, "demo-repo:main-v1", env["demo"], "busy"))
+    env["roles"](store)
+    env["agents"](agents)
+    env["chat"](3, env["demo"], user("brief"), reply("Half way: the lint fixes are on the branch."))
+
+
+def test_an_orphaned_idle_sub_is_stopped_after_the_grace_period_and_its_work_handed_on(env):
+    orphan_setup(env)
+    rows = dry_rows(env)                                               # its transcript was just written
+    assert rows["bg03"]["action"] == "skip" and "active in the last 60 minutes" in rows["bg03"]["reason"]
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["action"] == "would stop" and rows["bg03"]["kind"] == "orphan"
+    assert "retired by a handoff" in rows["bg03"]["reason"]
+    rc, out, err = env["run"]("stop-finished", "--json", **GRACE0)
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg03"]]
+    row = {r["key"]: r for r in json.loads(out)}["bg03"]
+    assert row["action"] == "stopped" and any("handed to demo-repo:main-v2" in d for d in row["cleanup"]["done"])
+    ledger = json.loads((env["home"] / "dispatch" / "handoffs.json").read_text(encoding="utf-8"))
+    assert [v["to"] for v in ledger.values()] == ["demo-repo:main-v2"]
+    r = env["roles"]()
+    assert r["bg03"]["stopped_as"] == "orphan" and not r["bg03"].get("merged") and not r["bg02"].get("stopped")
+    assert only_list_start_and_stop(env)
+
+
+def test_a_sub_whose_parent_runs_or_is_unknown_is_not_an_orphan(env):
+    orphan_setup(env, parent_retired=False, parent_running=True)
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["action"] == "skip" and rows["bg03"]["reason"] == "not reported done"
+    orphan_setup(env, parent=False)
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["action"] == "skip" and rows["bg03"]["reason"] == "not reported done"
+    orphan_setup(env, parent_retired=False)                           # parent gone from the list: an orphan
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["kind"] == "orphan" and "no longer running" in rows["bg03"]["reason"]
+    for p in (env["tmp"] / "cfg" / "projects").rglob(sid(3) + ".jsonl"):
+        p.unlink()                                                     # no transcript: quiet for how long? kept
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["action"] == "skip" and "can't be read" in rows["bg03"]["reason"]
+
+
+def test_a_working_orphan_or_the_session_asking_is_never_stopped(env):
+    orphan_setup(env)
+    env["agents"]([bg(2, "demo-repo:main-v2", env["demo"], "busy"), bg(3, "sub:main-v1/lint", env["demo"], "busy")])
+    rows = dry_rows(env, **GRACE0)
+    assert rows["bg03"]["action"] == "skip" and rows["bg03"]["reason"] == "busy"
+    orphan_setup(env)
+    rows = dry_rows(env, CLAUDE_CODE_SESSION_ID=sid(3), **GRACE0)
+    assert rows["bg03"]["action"] == "skip" and rows["bg03"]["reason"] == "the session asking"
+    rc, _, err = env["run"]("stop-finished", CLAUDE_CODE_SESSION_ID=sid(3), **GRACE0)
+    assert rc == 0, err
+    assert stops(env) == []
+
+
+def test_handoff_carries_the_retired_sessions_running_subs_to_its_successor(env):
+    demo = env["demo"].resolve()
+    env["roles"]({
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5)),
+        "bg07": rec("sub", demo, "sub:main-v3/a", "demo-repo:main-v3", parent_id=sid(5), sessionId=sid(7)),
+        "bg08": rec("sub", demo, "sub:main-v3/b", "demo-repo:main-v3", sessionId=sid(8)),   # older: no parent id
+        "bg09": rec("sub", demo, "sub:main-v3/c", "demo-repo:main-v3", parent_id=sid(5), sessionId=sid(9),
+                    done="2026-01-01T00:00:00Z"),
+        "bg10": rec("sub", demo, "sub:other/d", "demo-repo:other", parent_id=sid(11), sessionId=sid(10)),
+    })
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"]), bg(7, "sub:main-v3/a", env["demo"]),
+                   bg(8, "sub:main-v3/b", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nKeep going.\n")
+    assert rc == 0, err
+    roles = env["roles"]()
+    for k in ("bg07", "bg08"):
+        assert roles[k]["parent"] == "demo-repo:main-v4" and roles[k]["carried_from"] == "demo-repo:main-v3"
+        assert roles[k].get("parent_id") != sid(5)
+    assert roles["bg09"]["parent"] == "demo-repo:main-v3" and "carried_from" not in roles["bg09"]
+    assert roles["bg10"]["parent"] == "demo-repo:other" and "carried_from" not in roles["bg10"]
+    assert "subs now reporting to demo-repo:main-v4: sub:main-v3/a, sub:main-v3/b" in out
+    notes = {p.parent.parent.name: json.loads(p.read_text(encoding="utf-8"))
+             for p in (env["home"] / "interjector").rglob("inbox/*.json")}
+    assert set(notes) == {sid(7), sid(8)}
+    assert all(n["kind"] == "comment" and "Report to demo-repo:main-v4" in n["text"] for n in notes.values())
+
+
+def _auto_setup(env, grants_without=None):
+    """A primary with a running sub, another project's primary, and a paused project's primary: synthetic."""
+    demo, other = env["demo"].resolve(), env["other"].resolve()
+    paused = env["projects"] / "paused-repo"
+    paused.mkdir(exist_ok=True)
+    env["roles"]({
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5)),
+        "bg07": rec("sub", demo, "sub:main-v3/a", "demo-repo:main-v3", parent_id=sid(5), sessionId=sid(7)),
+        "bg20": rec("primary", other, "other-repo:main", sessionId=sid(20)),
+        "bg21": rec("primary", paused.resolve(), "paused-repo:main", sessionId=sid(21)),
+    })
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"]), bg(7, "sub:main-v3/a", env["demo"]),
+                   bg(20, "other-repo:main", env["other"]), bg(21, "paused-repo:main", paused)])
+    hf = env["tmp"] / "handoff-demo.md"
+    hf.write_text("## State\nsynthetic\n", encoding="utf-8")
+    if grants_without:
+        g = env["home"] / "grants.toml"
+        g.write_text(g.read_text(encoding="utf-8").replace('"%s", ' % grants_without, ""), encoding="utf-8")
+    return hf
+
+
+def _notes(env):
+    return {p.parent.parent.name: json.loads(p.read_text(encoding="utf-8"))
+            for p in (env["home"] / "interjector").rglob("inbox/*.json")}
+
+
+def test_an_automatic_handoff_replaces_the_primary_and_tells_the_others(env):
+    hf = _auto_setup(env)
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", "--auto",
+                              "--file", str(hf), "--since", str(int(time.time()) - 60),
+                              CLAUDE_CODE_SESSION_ID=sid(5), GNOMONKIT_DISPATCH_PAUSED_PROJECTS="paused-repo")
+    assert rc == 0, err
+    assert len(spawned(env)) == 1
+    assert stops(env) == []                      # the retiring session finishes its turn: not stopped mid-turn
+    roles = env["roles"]()
+    assert roles["bg05"].get("retired") and not roles["bg05"].get("stopped")
+    assert roles["bg07"]["parent"] == "demo-repo:main-v4"
+    assert "told in its next turn" in out and "told the other projects' primaries: other-repo:main" in out
+    notes = _notes(env)
+    assert set(notes) == {sid(7), sid(20)}       # the sub and the other primary; not the paused one, not itself
+    assert "Report to demo-repo:main-v4" in notes[sid(7)]["text"]
+    assert ("dispatch started its successor demo-repo:main-v4" in notes[sid(20)]["text"]
+            and notes[sid(20)]["text"].count("\n") == 0)
+
+
+def test_an_automatic_handoff_without_the_message_grant_reports_it_and_sends_nothing(env):
+    hf = _auto_setup(env, grants_without="message")
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", "--auto",
+                              "--file", str(hf), CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    assert "not told (no grant): other-repo:main" in out
+    assert sid(20) not in _notes(env) and sid(21) not in _notes(env)
+
+
+@pytest.mark.parametrize("case", ["sub", "stale", "second", "empty", "no-file"])
+def test_an_automatic_handoff_refuses_what_it_must_not_replace(env, case):
+    hf = _auto_setup(env)
+    args = ["handoff", "demo-repo", "--task", "x", "--retire", "bg05", "--auto", "--file", str(hf)]
+    if case == "sub":
+        args[args.index("bg05")] = "bg07"
+    elif case == "stale":
+        args += ["--since", str(int(time.time()) + 3600)]
+    elif case == "second":
+        r = env["roles"]()
+        r["bg30"] = rec("primary", env["demo"].resolve(), "demo-repo:main-v4", via="handoff", parent_id=sid(5))
+        env["roles"](r)
+    elif case == "empty":
+        hf.write_text("  \n", encoding="utf-8")
+    elif case == "no-file":
+        del args[args.index("--file"):args.index("--file") + 2]
+    rc, _, err = env["run"](*args, CLAUDE_CODE_SESSION_ID=sid(5), stdin="## Next\nx\n")
+    assert rc == 2, err
+    want = {"sub": "only replaces a project's primary", "stale": "before the hand-off was asked for",
+            "second": "already started from", "empty": "needs its content", "no-file": "needs --retire"}[case]
+    assert want in err
+    assert spawned(env) == [] and stops(env) == [] and _notes(env) == {}
+
+
+def test_a_dry_run_handoff_carries_no_subs(env):
+    demo = env["demo"].resolve()
+    env["roles"]({"bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5)),
+                  "bg07": rec("sub", demo, "sub:main-v3/a", "demo-repo:main-v3", parent_id=sid(5),
+                              sessionId=sid(7))})
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"])])
+    rc, _, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", "--dry-run",
+                            stdin="## Next\nKeep going.\n")
+    assert rc == 0, err
+    assert env["roles"]()["bg07"]["parent"] == "demo-repo:main-v3"
+
+
+# ---- who a handoff tells -------------------------------------------------------------------------
+def _orch_setup(env, grants_without=None):
+    """A primary (bg05) with a running sub, and primaries in other projects: two it orchestrates (one recorded
+    by orchestrator id, one older record by parent id only), one it has nothing to do with, one in a paused
+    project and one that is not running. Every name is made up."""
+    demo, other = env["demo"].resolve(), env["other"].resolve()
+    folders = {}
+    for n in ("third", "fourth", "paused", "parked"):
+        folders[n] = env["projects"] / ("%s-repo" % n)
+        folders[n].mkdir(exist_ok=True)
+    env["roles"]({
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5)),
+        "bg07": rec("sub", demo, "sub:main-v3/a", "demo-repo:main-v3", parent_id=sid(5), sessionId=sid(7)),
+        "bg20": rec("primary", other, "other-repo:main", sessionId=sid(20), parent_id=sid(5),
+                    orchestrator="demo-repo:main-v3", orchestrator_id=sid(5)),
+        "bg22": rec("primary", folders["third"].resolve(), "third-repo:main", sessionId=sid(22), parent_id=sid(5)),
+        "bg23": rec("primary", folders["fourth"].resolve(), "fourth-repo:main", sessionId=sid(23)),
+        "bg21": rec("primary", folders["paused"].resolve(), "paused-repo:main", sessionId=sid(21),
+                    orchestrator_id=sid(5)),
+        "bg24": rec("primary", folders["parked"].resolve(), "parked-repo:main", sessionId=sid(24),
+                    orchestrator_id=sid(5)),
+    })
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"]), bg(7, "sub:main-v3/a", env["demo"]),
+                   bg(20, "other-repo:main", env["other"]), bg(22, "third-repo:main", folders["third"]),
+                   bg(23, "fourth-repo:main", folders["fourth"]), bg(21, "paused-repo:main", folders["paused"]),
+                   stopped(24, "parked-repo:main", folders["parked"])])
+    if grants_without:
+        g = env["home"] / "grants.toml"
+        g.write_text(g.read_text(encoding="utf-8").replace('"%s", ' % grants_without, ""), encoding="utf-8")
+
+
+def _note_files(env):
+    """{session id: [note texts]}: every note queued, so a second note to one session shows."""
+    out = {}
+    for p in (env["home"] / "interjector").rglob("inbox/*.json"):
+        out.setdefault(p.parent.parent.name, []).append(json.loads(p.read_text(encoding="utf-8"))["text"])
+    return out
+
+
+PAUSED = {"GNOMONKIT_DISPATCH_PAUSED_PROJECTS": "paused-repo"}
+
+
+def test_a_plain_handoff_of_a_primary_tells_its_subs_and_the_primaries_it_orchestrates(env):
+    _orch_setup(env)
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nKeep going.\n", CLAUDE_CODE_SESSION_ID=sid(5), **PAUSED)
+    assert rc == 0, err
+    notes = _note_files(env)
+    assert set(notes) == {sid(7), sid(20), sid(22)}          # not the unrelated, paused or parked primary
+    assert all(len(v) == 1 for v in notes.values())
+    for s in (sid(20), sid(22)):
+        t = notes[s][0]
+        assert ("demo-repo:main-v3" in t and "Report to demo-repo:main-v4 from now on" in t
+                and "say --session demo-repo" in t)
+    assert ("primaries it orchestrated, now reporting to demo-repo:main-v4: other-repo:main, third-repo:main"
+            in out)
+    assert "not told: paused-repo:main: its project is paused" in out
+    assert "not told: parked-repo:main: not running" in out
+    assert "fourth-repo" not in out
+    roles = env["roles"]()
+    for k in ("bg20", "bg22", "bg21", "bg24"):     # all of them report to the successor now, told or not
+        assert roles[k]["orchestrator"] == "demo-repo:main-v4" and roles[k]["orchestrator_from"] == "demo-repo:main-v3"
+    assert "orchestrator" not in roles["bg23"]
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    section = brief.split("## Who reports to you", 1)[1]
+    assert "sub:main-v3/a, other-repo:main, third-repo:main" in section
+    assert "paused-repo:main: its project is paused" in section and "parked-repo:main: not running" in section
+    assert "fourth-repo" not in section
+
+
+def test_a_handoff_without_the_message_grant_lists_the_primary_and_sends_it_nothing(env):
+    _orch_setup(env, grants_without="message")
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(5), **PAUSED)
+    assert rc == 0, err
+    notes = _note_files(env)
+    assert sid(20) not in notes and sid(22) not in notes
+    assert "not told: other-repo:main: no message grant: refused by orchestration grants" in out
+    assert out.count("not told: other-repo:main") == 1
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "other-repo:main: no message grant" in brief
+
+
+def test_a_sub_handoff_tells_only_its_own_subs(env):
+    demo, other = env["demo"].resolve(), env["other"].resolve()
+    env["roles"]({
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5)),
+        "bg07": rec("sub", demo, "sub:main-v3/a", "demo-repo:main-v3", parent_id=sid(5), sessionId=sid(7)),
+        "bg08": rec("sub", demo, "sub:a/b", "sub:main-v3/a", parent_id=sid(7), sessionId=sid(8)),
+        "bg20": rec("primary", other, "other-repo:main", sessionId=sid(20), orchestrator_id=sid(7)),
+    })
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"]), bg(7, "sub:main-v3/a", env["demo"]),
+                   bg(8, "sub:a/b", env["demo"]), bg(20, "other-repo:main", env["other"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg07",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(7))
+    assert rc == 0, err
+    assert set(_note_files(env)) == {sid(8)}             # not the orchestrated primary, not the successor
+    assert "primaries it orchestrated" not in out and "not told" not in out
+    new = env["roles"]()["bg42"]
+    assert new["parent_id"] == sid(5) and "carried_from" not in new   # it reports where the retired sub did
+
+
+def test_an_automatic_handoff_sends_one_note_each_and_the_orchestrated_get_theirs(env):
+    _orch_setup(env)
+    hf = env["tmp"] / "handoff-demo.md"
+    hf.write_text("## State\nsynthetic\n", encoding="utf-8")
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", "--auto",
+                              "--file", str(hf), CLAUDE_CODE_SESSION_ID=sid(5), **PAUSED)
+    assert rc == 0, err
+    notes = _note_files(env)
+    assert set(notes) == {sid(7), sid(20), sid(22), sid(23)}
+    assert all(len(v) == 1 for v in notes.values())         # nobody gets the announcement twice
+    assert "Report to demo-repo:main-v4 from now on" in notes[sid(20)][0]
+    assert "dispatch started its successor demo-repo:main-v4" in notes[sid(23)][0]
+    assert "told the other projects' primaries: fourth-repo:main" in out
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "Every other project's running primary is also sent" in brief
+
+
+def test_a_dry_run_handoff_shows_who_would_be_told_and_tells_nobody(env):
+    _orch_setup(env)
+    before = env["roles"]()
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", "--dry-run",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(5), **PAUSED)
+    assert rc == 0, err
+    assert "would tell to report to the new session: sub:main-v3/a, other-repo:main, third-repo:main" in out
+    assert "would not tell: paused-repo:main: its project is paused" in out
+    assert "would not tell: parked-repo:main: not running" in out
+    assert _note_files(env) == {} and env["roles"]() == before
+
+
+def test_a_primary_started_for_another_project_records_its_orchestrator_and_keeps_it(env):
+    env["roles"]({"bg01": rec("primary", env["demo"].resolve(), "demo-repo:main", sessionId=sid(1))})
+    env["agents"]([bg(1, "demo-repo:main", env["demo"])])
+    rc, _, err = env["run"]("spawn", "other-repo", "--role", "primary", "--task", "release",
+                            CLAUDE_CODE_SESSION_ID=sid(1))
+    assert rc == 0, err
+    r = env["roles"]()["bg42"]
+    assert (r["orchestrator"], r["orchestrator_id"]) == ("demo-repo:main", sid(1))
+    # One started from inside its own project records none.
+    env["roles"]({"bg01": rec("primary", env["demo"].resolve(), "demo-repo:main", sessionId=sid(1))})
+    rc, _, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--task", "x", "--name", "demo-repo:x", "--replace",
+                            CLAUDE_CODE_SESSION_ID=sid(1))
+    assert rc == 0, err
+    assert "orchestrator" not in env["roles"]()["bg42"]
+    # Handing itself off, an orchestrated primary passes its orchestrator to its successor.
+    other = env["other"].resolve()
+    env["roles"]({"bg30": rec("primary", other, "other-repo:main", sessionId=sid(30),
+                              orchestrator="demo-repo:main", orchestrator_id=sid(1))})
+    env["agents"]([bg(1, "demo-repo:main", env["demo"]), bg(30, "other-repo:main", env["other"])])
+    rc, _, err = env["run"]("handoff", "other-repo", "--task", "go on", "--retire", "bg30", stdin="## Next\nx\n",
+                            CLAUDE_CODE_SESSION_ID=sid(30))
+    assert rc == 0, err
+    r = env["roles"]()["bg42"]
+    assert (r["orchestrator"], r["orchestrator_id"]) == ("demo-repo:main", sid(1))
+
+
+def test_poll_once_with_nothing_to_act_on(env):
+    rc, out, err = env["run"]("poll", "--once")
+    assert rc == 0, err
+    assert out.strip() == "nothing new to act on (holding back 0 known findings already reported)"
+
+
+def test_spawning_a_primary_beside_an_ended_one_starts_it_and_names_the_ended_record(env):
+    env["roles"]({"bg04": rec("primary", env["demo"].resolve(), "demo-repo:old", sessionId=sid(4))})
+    env["agents"]([stopped(4, "demo-repo:old", env["demo"])])
+    rc, out, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--task", "next")
+    assert rc == 0, err
+    assert "took the place of the ended primary demo-repo:old (bg04)" in out
+    assert len(spawned(env)) == 1
+
+
+def test_a_stale_status_on_a_stopped_primary_does_not_make_it_a_running_one(env):
+    """The list kept a status on a session whose last state says it stopped: it is ended, not running."""
+    env["roles"]({"bg04": rec("primary", env["demo"].resolve(), "demo-repo:old", sessionId=sid(4))})
+    env["agents"]([dict(stopped(4, "demo-repo:old", env["demo"]), status="idle")])
+    rc, out, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--task", "next")
+    assert rc == 0, err
+    assert "ended primary demo-repo:old" in out
+
+
+def test_a_really_running_primary_is_still_refused_without_suggesting_claude_bg(env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:live", sessionId=sid(5))})
+    env["agents"]([bg(5, "demo-repo:live", env["demo"], "busy", id="bg05")])
+    rc, _, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--task", "next")
+    assert rc == 2 and "already has a primary running" in err and "claude --bg" not in err
+
+
+def test_a_primary_with_a_state_but_no_process_does_not_block_a_new_primary(env):
+    env["roles"]({"bg06": rec("primary", env["demo"].resolve(), "demo-repo:old-main", sessionId=sid(6))})
+    ghost = dict(stopped(6, "demo-repo:old-main", env["demo"]), state="working")
+    env["agents"]([ghost])
+    rc, out, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--name", "demo-repo:main", "--task", "next")
+    assert rc == 0, err
+    assert "ended primary demo-repo:old-main" in out and len(spawned(env)) == 1
+
+
+def test_replace_takes_the_primary_slot_from_a_live_primary_with_another_name(env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:live", sessionId=sid(5))})
+    env["agents"]([bg(5, "demo-repo:live", env["demo"], "busy", id="bg05")])
+    rc, _, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--name", "demo-repo:main", "--task", "next")
+    assert rc == 2 and "already has a primary running" in err and "--replace" in err
+    rc, out, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--name", "demo-repo:main", "--task", "next",
+                              "--replace")
+    assert rc == 0, err
+    assert "bg05" in out and len(spawned(env)) == 1
+
+
+# A fake `claude` whose `stop` ends the session's process in the listing and whose `rm` removes its row, as the
+# real one does: the close-out in the same step (#598) is seen end to end.
+FAKE_STOP_ENDS = FAKE_CLAUDE.replace('''elif args[:1] == ["stop"]:
+    sys.stdout.write("stopped\\n")''', '''elif args[:1] in (["stop"], ["rm"]):
+    rows = read("agents.json", [])
+    if args[0] == "stop":
+        for r in rows:
+            if args[1] in (r.get("id"), r.get("sessionId")):
+                r.pop("pid", None); r.pop("status", None); r["state"] = "stopped"
+    else:
+        rows = [r for r in rows if args[1] not in (r.get("id"), r.get("sessionId"))]
+    write("agents.json", rows)
+    sys.stdout.write(args[0] + "ped\\n")''')
+
+
+@pytest.fixture
+def stop_ends(monkeypatch):
+    assert FAKE_STOP_ENDS != FAKE_CLAUDE
+    monkeypatch.setattr(sys.modules[__name__], "FAKE_CLAUDE", FAKE_STOP_ENDS)
+
+
+def removed(env):
+    return [a for a in env["calls"]() if a[:1] == ["rm"]]
+
+
+def test_handoff_retire_closes_out_the_primary_it_stops_in_the_same_step(stop_ends, env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:main-v3", sessionId=sid(5))})
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nTag it.\n")
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg05"]] and removed(env) == [["rm", "bg05"]], out
+    assert "closed out: demo-repo:main-v3 removed from the session list" in out
+    got = env["roles"]()["bg05"]
+    assert got["retired_by"] == "handoff" and got["archived"]
+
+
+def test_replace_closes_out_the_primary_it_stops_in_the_same_step(stop_ends, env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:live", sessionId=sid(5))})
+    env["agents"]([bg(5, "demo-repo:live", env["demo"], id="bg05")])
+    rc, out, err = env["run"]("spawn", "demo-repo", "--role", "primary", "--name", "demo-repo:main", "--task", "next",
+                              "--replace")
+    assert rc == 0, err
+    assert removed(env) == [["rm", "bg05"]] and "closed out:" in out
+    assert env["roles"]()["bg05"]["retired_by"] == "replace"
+
+
+def test_handoff_retire_removes_nothing_when_cleanup_is_off(stop_ends, env):
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:main-v3", sessionId=sid(5))})
+    env["agents"]([bg(5, "demo-repo:main-v3", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nTag it.\n", GNOMONKIT_DISPATCH_CLEANUP="off")
+    assert rc == 0, err
+    assert stops(env) == [["stop", "bg05"]] and removed(env) == []
+
+
+# ---- #707: a primary's handoff leaves no sub without a parent ------------------------------------------------
+# A fake `claude` whose `stop` of the session named in FAKE_STOP_KILLS_CALLER ends the process that asked for it,
+# as stopping the session that runs `dispatch.py` does: what dispatch does after that stop never runs.
+FAKE_STOP_KILLS = FAKE_CLAUDE.replace('''elif args[:1] == ["stop"]:
+    sys.stdout.write("stopped\\n")''', '''elif args[:1] == ["stop"]:
+    if args[1:2] == [os.environ.get("FAKE_STOP_FAILS")]:
+        sys.exit(1)
+    sys.stdout.write("stopped\\n")
+    if args[1:2] == [os.environ.get("FAKE_STOP_KILLS_CALLER")]:
+        import signal
+        sys.stdout.flush()
+        os.kill(os.getppid(), getattr(signal, "SIGKILL", signal.SIGTERM))''')
+
+
+@pytest.fixture
+def stop_kills(monkeypatch):
+    assert FAKE_STOP_KILLS != FAKE_CLAUDE
+    if os.name == "nt" and sys.prefix != sys.base_prefix:
+        pytest.skip("a virtual environment's launcher stands between the fake and dispatch on Windows")
+    monkeypatch.setattr(sys.modules[__name__], "FAKE_CLAUDE", FAKE_STOP_KILLS)
+
+
+@pytest.fixture
+def stop_fails(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "FAKE_CLAUDE", FAKE_STOP_KILLS)
+
+
+def _recent(minutes):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60 * minutes))
+
+
+def _subs_setup(env, primary="demo-repo:tidy-docs"):
+    """A running primary with a task-style name (bg05), a primary an earlier handoff retired (bg03), and three
+    running subs: one of bg05, one started minutes ago, and one still recorded under bg03 (two deep)."""
+    demo = env["demo"].resolve()
+    env["roles"]({
+        "bg03": rec("primary", demo, "demo-repo:main-v2", sessionId=sid(3), retired="2026-01-01T00:00:00Z",
+                    retired_by="handoff", stopped="2026-01-01T00:00:00Z"),
+        "bg05": rec("primary", demo, primary, sessionId=sid(5), parent_id=sid(3)),
+        "bg07": rec("sub", demo, "sub:tidy-docs/a", primary, parent_id=sid(5), sessionId=sid(7)),
+        "bg08": rec("sub", demo, "sub:main-v2/b", "demo-repo:main-v2", parent_id=sid(3), sessionId=sid(8)),
+        "bg09": rec("sub", demo, "sub:tidy-docs/c", primary, parent_id=sid(5), sessionId=sid(9),
+                    started=_recent(2)),
+        "bg10": rec("sub", env["other"].resolve(), "sub:other/d", "other-repo:main-v1", parent_id=sid(30),
+                    sessionId=sid(10)),
+    })
+    env["agents"]([bg(5, primary, env["demo"]), bg(7, "sub:tidy-docs/a", env["demo"]),
+                   bg(8, "sub:main-v2/b", env["demo"]), bg(9, "sub:tidy-docs/c", env["demo"]),
+                   bg(10, "sub:other/d", env["other"])])
+
+
+def _assert_carried(env, new, keys=("bg07", "bg08", "bg09")):
+    roles = env["roles"]()
+    for k in keys:
+        assert roles[k]["parent"] == new and roles[k]["parent_id"] not in (sid(3), sid(5)), (k, roles[k])
+        assert roles[k].get("carried_untold") is None                       # told: nothing left to report
+    assert roles["bg10"]["parent"] == "other-repo:main-v1"                 # another project's sub: untouched
+    notes = _note_files(env)
+    assert {s for s in notes if s in {sid(7), sid(8), sid(9), sid(10)}} == {sid(int(k[2:])) for k in keys}
+    for k in keys:
+        [text] = notes[sid(int(k[2:]))]                                     # told once
+        assert "Report to %s from now on" % new in text
+
+
+def _new_name(env):
+    call = spawned(env)[-1]
+    return call[call.index("--name") + 1]
+
+
+def test_a_primary_that_hands_itself_off_moves_and_tells_every_sub_before_it_is_stopped(stop_kills, env):
+    _subs_setup(env)
+    env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", stdin="## Next\nKeep going.\n",
+               CLAUDE_CODE_SESSION_ID=sid(5), FAKE_STOP_KILLS_CALLER="bg05")
+    assert stops(env) == [["stop", "bg05"]]
+    new = _new_name(env)
+    assert new == "demo-repo:main-v3"           # counts on past the earlier main-v2, never takes its title
+    _assert_carried(env, new)
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    section = brief.split("## Who reports to you", 1)[1]
+    for name in ("sub:tidy-docs/a", "sub:main-v2/b", "sub:tidy-docs/c"):
+        assert name in section
+
+
+def test_an_automatic_handoff_also_takes_the_subs_an_earlier_handoff_left(env):
+    _subs_setup(env)
+    hf = env["tmp"] / "handoff-demo.md"
+    hf.write_text("## State\nsynthetic\n", encoding="utf-8")
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", "--auto",
+                              "--file", str(hf), CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    new = _new_name(env)
+    _assert_carried(env, new)
+    assert "subs now reporting to %s:" % new in out and "sub:main-v2/b" in out
+
+
+def test_a_primary_replaced_by_spawn_replace_hands_its_subs_to_the_new_one(stop_kills, env):
+    _subs_setup(env)
+    env["run"]("spawn", "demo-repo", "--role", "primary", "--name", "demo-repo:main-v4", "--task", "next",
+               "--replace", CLAUDE_CODE_SESSION_ID=sid(5), FAKE_STOP_KILLS_CALLER="bg05")
+    assert stops(env) == [["stop", "bg05"]]
+    _assert_carried(env, "demo-repo:main-v4")
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "sub:tidy-docs/a" in brief.split("## Who reports to you", 1)[1]
+
+
+def test_subs_a_handoff_cannot_tell_are_listed_with_why_and_sent_nothing(env):
+    _subs_setup(env)
+    r = env["roles"]()
+    r["name:sub:tidy-docs/e"] = rec("sub", env["demo"].resolve(), "sub:tidy-docs/e", "demo-repo:tidy-docs",
+                                       parent_id=sid(5), started=_recent(1))       # no session id yet
+    env["roles"](r)
+    g = env["home"] / "grants.toml"
+    # neither a message grant nor the spawn grant that covers messaging a session one started
+    g.write_text(g.read_text(encoding="utf-8").replace('"message", ', "").replace('"spawn", ', ""),
+                 encoding="utf-8")
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    assert not any(s in _note_files(env) for s in (sid(7), sid(8), sid(9)))  # nothing round a refused grant
+    assert "not told: sub:tidy-docs/a: no message grant" in out
+    assert "not told: sub:tidy-docs/e: no session id recorded yet" in out
+    roles = env["roles"]()
+    new = _new_name(env)
+    assert all(roles[k]["parent"] == new for k in ("bg07", "bg08", "bg09", "name:sub:tidy-docs/e"))
+    # marked, so the health check keeps reporting each until it is told or reports done
+    assert roles["bg07"]["carried_untold"] == "no message grant"
+    assert roles["name:sub:tidy-docs/e"]["carried_untold"] == "no session id recorded yet"
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "sub:tidy-docs/a: no message grant" in brief and "sub:tidy-docs/e: no session id" in brief
+
+
+def test_a_dry_run_handoff_logs_no_message_decision_for_the_notes_it_would_send(env):
+    _subs_setup(env)
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", "--dry-run",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    assert "sub:tidy-docs/a" in out
+    assert not [a for a in env["audit"]() if a.get("action") == "message"]
+
+
+def test_a_retired_primary_that_still_runs_keeps_its_own_subs(env):
+    _subs_setup(env)
+    env["agents"]([bg(3, "demo-repo:main-v2", env["demo"]), bg(5, "demo-repo:tidy-docs", env["demo"]),
+                   bg(7, "sub:tidy-docs/a", env["demo"]), bg(8, "sub:main-v2/b", env["demo"]),
+                   bg(9, "sub:tidy-docs/c", env["demo"])])
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", "--auto",
+                              "--file", str(_handoff_file(env)), CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    roles = env["roles"]()
+    assert roles["bg08"]["parent_id"] == sid(3) and sid(8) not in _note_files(env)
+    assert roles["bg07"]["parent"] == _new_name(env)
+
+
+def _handoff_file(env):
+    hf = env["tmp"] / "handoff-demo.md"
+    hf.write_text("## State\nsynthetic\n", encoding="utf-8")
+    return hf
+
+
+def test_a_handoff_whose_stop_fails_warns_that_the_subs_were_already_handed_over(stop_fails, env):
+    _subs_setup(env)
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", stdin="## Next\nx\n",
+                              CLAUDE_CODE_SESSION_ID=sid(5), FAKE_STOP_FAILS="bg05")
+    assert "not retired" in out
+    assert "could not be stopped and still runs beside demo-repo:main-v3" in out
+    assert "already moved to demo-repo:main-v3" in out
+
+
+def test_a_successor_never_takes_the_title_of_a_higher_numbered_primary(env):
+    demo = env["demo"].resolve()
+    env["roles"]({
+        "bg04": rec("primary", demo, "demo-repo:main-v5", sessionId=sid(4), retired="2026-01-01T00:00:00Z"),
+        "bg05": rec("primary", demo, "demo-repo:main-v2", sessionId=sid(5)),
+    })
+    env["agents"]([bg(5, "demo-repo:main-v2", env["demo"])])
+    rc, _, err = env["run"]("handoff", "demo-repo", "--task", "x", "--retire", "bg05", stdin="## Next\nx\n",
+                            CLAUDE_CODE_SESSION_ID=sid(5))
+    assert rc == 0, err
+    assert _new_name(env) == "demo-repo:main-v6"
+
+
+def test_a_sub_started_from_a_retired_primary_reports_to_the_primary_now(env):
+    demo = env["demo"].resolve()
+    env["roles"]({
+        "bg03": rec("primary", demo, "demo-repo:main-v2", sessionId=sid(3), retired="2026-01-01T00:00:00Z"),
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5), started="2026-01-02T00:00:00Z"),
+        "bg07": rec("sub", demo, "sub:main-v2/a", "demo-repo:main-v2", parent_id=sid(3), sessionId=sid(7)),
+    })
+    env["agents"]([bg(3, "demo-repo:main-v2", env["demo"]), bg(5, "demo-repo:main-v3", env["demo"]),
+                   bg(7, "sub:main-v2/a", env["demo"])])
+    # the sub hands off after its primary was retired: its successor reports to the primary now
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "go on", "--retire", "bg07",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(7))
+    assert rc == 0, err
+    new = env["roles"]()["bg42"]
+    assert new["parent"] == "demo-repo:main-v3" and new["parent_id"] == sid(5)
+    assert "reports to demo-repo:main-v3, the project's primary now" in out
+    brief = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "## Who you report to" in brief and "Report to demo-repo:main-v3" in brief
+
+
+def test_a_sub_is_not_handed_to_a_primary_that_no_longer_runs(env):
+    demo = env["demo"].resolve()
+    env["roles"]({
+        "bg03": rec("primary", demo, "demo-repo:main-v2", sessionId=sid(3), retired="2026-01-01T00:00:00Z"),
+        "bg05": rec("primary", demo, "demo-repo:main-v3", sessionId=sid(5), started="2026-01-02T00:00:00Z"),
+        "bg07": rec("sub", demo, "sub:main-v2/a", "demo-repo:main-v2", parent_id=sid(3), sessionId=sid(7)),
+    })
+    env["agents"]([bg(7, "sub:main-v2/a", env["demo"])])            # main-v3 crashed: nothing marked it stopped
+    rc, out, err = env["run"]("handoff", "demo-repo", "--task", "go on", "--retire", "bg07",
+                              stdin="## Next\nx\n", CLAUDE_CODE_SESSION_ID=sid(7))
+    assert rc == 0, err
+    assert env["roles"]()["bg42"]["parent_id"] == sid(3) and "the project's primary now" not in out
+
+
+def _orchlog_file(lines):
+    log = Path(os.environ["GNOMONKIT_HOME"]) / "orchlog"
+    log.mkdir(parents=True, exist_ok=True)
+    (log / "demo-repo.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+
+
+def test_a_primary_handoff_brief_points_at_its_work_log(env):
+    # End to end: dispatch's handoff asks core's `orch list` and the successor's brief names the open lines by
+    # count and command; the line's own words stay in the log.
+    _orchlog_file([{"v": 1, "event": "add", "id": "O-1", "at": "2030-01-01T00:00:00+00:00",
+                    "what": "Relay the synthetic review", "check": "2030-01-01T01:00:00+00:00"}])
+    env["roles"]({"bg05": rec("primary", env["demo"].resolve(), "demo-repo:main-v1")})
+    env["agents"]([bg(5, "demo-repo:main-v1", env["demo"])])
+    rc, _, err = env["run"]("handoff", "demo-repo", "--task", "carry on", "--retire", "bg05", stdin="## Next\nGo.\n")
+    assert rc == 0, err
+    text = brief_of(spawned(env)[-1]).read_text(encoding="utf-8")
+    assert "## Your work log" in text and "1 open line(s)" in text and "orch list --project" in text
+    assert "Relay the synthetic review" not in text
+    assert "Keep the project's work log" in text                       # PRIMARY_RULES
+
+
+def test_a_sub_handoff_brief_has_no_work_log_section(env):
+    _orchlog_file([{"v": 1, "event": "add", "id": "O-1", "what": "x"}])
+    rc, _, err = env["run"]("handoff", "demo-repo", "--task", "side job", stdin="## Do\nIt.\n")
+    assert rc == 0, err
+    assert "## Your work log" not in brief_of(spawned(env)[-1]).read_text(encoding="utf-8")

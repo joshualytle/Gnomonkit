@@ -13,8 +13,12 @@ The goal is to catch the bug, the swallowed error, and the broken invariant —
 1. `git diff` for uncommitted work, `git diff <base>...HEAD` for a branch. For a
    large diff, delegate the read and have findings reported as `file:line`, then
    review the flagged hunks yourself.
-2. For each finding: the `file:line`, the problem in **one sentence**, and where
-   the fix belongs.
+2. For each finding: the `file:line`, the problem in **one sentence**, where
+   the fix belongs, and **the class it belongs to** ("unchecked path from
+   input", "error swallowed by a bare except"): search for other instances of
+   that class and name them, or say none were found. A builder handed only the
+   instance fixes only the instance, and the next round finds the next one
+   (`review-rounds`: the second finding of a class closes the class).
 3. **Separate must-fix from nice-to-have.** A bug, a broken invariant, or a
    silently swallowed failure blocks. Naming and taste do not.
 
@@ -48,6 +52,7 @@ Output shape:
 
 **Must-fix**
 - path/file.rs:88 - one sentence on the defect. (owning area)
+  Class: <kind of defect>; other instances: path/other.rs:40, or none found.
 
 **Nice-to-have**
 - path/file.rs:12 - one sentence.
@@ -57,6 +62,10 @@ Output shape:
 
 Naming what you checked and found clean is as useful as the findings — it tells
 the owner what the review actually covered.
+
+Re-reviewing a fix: a small fix for a precise must-fix finding is confirmed by
+reading its diff, not by a fresh review round, and nice-to-have points never get
+a round of their own (`review-rounds`).
 
 ## When NOT to use this
 

@@ -343,8 +343,8 @@ def match(rules: list, tool: str, command: str, path: str, cwd: str) -> list:
                     break
         # Exclusions run AFTER the match, so a rule can claim a broad
         # directory and then hand specific files to a better-fitting rule --
-        # content/privacy.md is legal text, not marketing copy, and two
-        # suggestions on one edit is how this becomes wallpaper.
+        # a legal page inside a copy folder belongs to the legal rule, not the
+        # copy rule, and two suggestions on one edit is how this becomes wallpaper.
         if hit:
             subject = command or path
             if any(re.search(x, subject, re.I)
@@ -438,18 +438,14 @@ def _already_fired(session: str, skill: str, phase: str = "pre") -> bool:
 # commit is staged. So each phase now asks for the one adjustment still
 # available to it, which is also why both phases are worth running.
 #
-# IT NAMES THE LOAD. "Evaluate against this skill" invites an answer from the
-# skill's name alone, without the skill ever being opened.
-# The model judges a skill by the one line it can see, and in a large install
-# the skill listing drops descriptions, so the name is often all it has. The
-# ask is now the concrete call, with the plugin prefix the Skill tool needs.
+# NO LOAD ORDER (#965). The note used to order a Skill-tool load and quote the
+# skill's trigger. Sessions rarely followed the order, and the text stayed in
+# the context on every later turn. What is left is the skill's one-line rule,
+# which a session can act on without loading anything; the name stays for a
+# session that wants the whole skill.
 PHRASING = {
-    "pre": ("Before continuing, load this skill with the Skill tool (skip it if "
-            "already loaded this session), check what you are ABOUT TO DO "
-            "against it, and adjust if it applies:"),
-    "post": ("Load this skill with the Skill tool (skip it if already loaded "
-             "this session), check what you JUST DID against it, and correct "
-             "it now if it applies:"),
+    "pre": "A rule that applies to what you are ABOUT TO DO; adjust if it fits:",
+    "post": "A rule that applies to what you JUST DID; correct it now if it fits:",
 }
 DECLARED = ("this project declares its own tooling for this (.claude/gnomonkit-skills.json); "
             "use it instead of the skill's generic steps:")
@@ -490,6 +486,15 @@ def main() -> int:
     hits = [r for r in hits if not _is_off(said[r["skill"]])]
     fresh = [r for r in hits
              if not _already_fired(session, r["skill"], phase)]
+    # ONE SHOWING A SESSION (#965): a rule line already shown, before or after
+    # any tool call, is not repeated.
+    try:
+        import notice_budget as NB
+    except Exception:  # noqa: BLE001
+        NB = None
+    if NB is not None:
+        fresh = [r for r in fresh if not NB.seen_before(
+            session, "router:%s:%s" % (r["skill"], " ".join((r.get("say") or "").split())))]
     if not fresh:
         return 0
     redirected = [r for r in fresh if said[r["skill"]]]
@@ -507,7 +512,6 @@ def main() -> int:
     lines = []
     for r in fresh:
         say = " ".join((r.get("say") or "").split())
-        when = " ".join((r.get("when") or "").split())
         # another plugin's skill keeps its own name, and the mark tells the effectiveness report whose rule it was
         own = ":" not in r["skill"]
         name = f"{plugin}:{r['skill']}" if own else r["skill"]
@@ -516,9 +520,8 @@ def main() -> int:
             name = shadow
         lines.append(f"  skill: {name}" if own else f"  skill: {name}  (router: {plugin})")
         if shadow:
-            lines.append(f"    (your overlay's version of core:{r['skill']}; load this one, not core's)")
+            lines.append(f"    (your overlay's version of core:{r['skill']}; it replaces core's)")
         lines.append(f"    {say}")
-        lines.append(f"    its stated trigger: {when}")
         also = [x for x in (rel.get(r["skill"]) or [])][:3]
         if also:
             lines.append(f"    often needed alongside: {', '.join(also)}")
@@ -538,6 +541,12 @@ def main() -> int:
     # so a suggestion hook that sent it approved every Write, Edit and shell
     # call it matched. additionalContext is delivered without a decision, and
     # leaving the decision out keeps the user's own permission rules in charge.
+    # Inside the dispatcher (PreToolUse) the per-session cap is applied there;
+    # run on its own (PostToolUse), the router applies it itself.
+    if event == "PostToolUse" and NB is not None:
+        body = NB.admit(session, body)
+        if not body:
+            return 0
     out = {"hookEventName": event, "additionalContext": body}
 
     print(json.dumps({"hookSpecificOutput": out}))

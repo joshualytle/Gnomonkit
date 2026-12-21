@@ -145,6 +145,13 @@ The lessons register is a JSON file of short lessons, each with the number of se
 came from. It lives in your overlay as `lessons/register.json` when you have one, otherwise in
 `~/.gnomonkit/lessons/register.json` (`GNOMONKIT_LESSONS_REGISTER` names any other file).
 
+Guards decide what is injected. Each item carries the date of its newest evidence (shown in its tag), a
+`corrected` mark for a lesson learned in a session the owner was correcting, and, when the owner rewords it,
+the date of that rewording and its earlier wordings. An owner's rewording retires older same-subject lessons
+from injection (same words, at least 0.6 of the shorter text and 5 shared). A lesson that calls an action
+owner-only, or restates a refusal as a step for the owner, is injected only with the owner's dated quote,
+`(owner, 2026-11-01: "...")`. Withheld lessons are listed by id with the reason.
+
 Nothing writes a lesson behind your back. At session close, the `session-close` skill runs
 `gnomonkit lessons candidates`, which lists messages in your history that read as corrections
 ("you didn't...", "from now on..."), grouped across sessions, and offers you the top few. A lesson is

@@ -1,6 +1,6 @@
 ---
 name: silent-no-op
-description: Activates when building or reviewing a loop, batch job or scheduled automation, or when a run succeeded but its expected side effect is missing: check counts, not exit status.
+description: "Activates when building or reviewing a loop, batch job or scheduled automation, or when a run succeeded but its expected side effect is missing: check counts, not exit status."
 ---
 
 > Full trigger text: A scheduled job, loop or pipeline that finishes green may have done nothing — check item counts, not exit status. Activates when building or reviewing any loop, batch job, reconciliation or scheduled automation, whenever a run "succeeded" but the expected side effect is missing, and when a periodic job runs on a scheduler tick (check its run spacing against its interval).

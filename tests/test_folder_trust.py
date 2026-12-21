@@ -281,11 +281,27 @@ def test_levels_are_checked_and_any_problem_gives_no_roots(root):
          "unknown key colour"),
         ({"version": 1, "trust": [{"root": F(root), "level": "never"}, {"root": F(root) + "/", "level": "trusted"}]},
          "malformed", "same folder"),
+        ({"version": 1, "trust": [{"root": F(root), "level": "trusted", "auto_depth": True}]}, "malformed",
+         "auto_depth must be a whole number"),
+        ({"version": 1, "trust": [{"root": F(root), "level": "trusted", "auto_depth": 0}]}, "malformed",
+         "auto_depth must be a whole number"),
+        ({"version": 1, "trust": [{"root": F(root), "level": "trusted", "auto_depth": 7}]}, "malformed",
+         "auto_depth must be a whole number"),
+        ({"version": 1, "trust": [{"root": F(root), "level": "trusted", "auto_depth": "2"}]}, "malformed",
+         "auto_depth must be a whole number"),
     ]
     for data, status, words in bad:
         got, problems, roots = T.check_trust(data)
         assert (got, roots) == (status, []), data
         assert words in " ".join(problems), (data, problems)
+
+
+def test_auto_depth_defaults_to_one_and_reads_back(root):
+    status, _, roots = T.check_trust({"version": 1, "trust": [trusted_root(root, auto=True)]})
+    assert status == "ok" and roots[0].auto_depth == 1
+    t = dict(trusted_root(root, auto=True), auto_depth=2)
+    status, _, roots = T.check_trust({"version": 1, "trust": [t]})
+    assert status == "ok" and roots[0].auto_depth == 2 and "2 folders down" in roots[0].describe()
 
 
 def test_a_grants_file_that_is_not_toml_has_no_levels(home):
@@ -332,6 +348,92 @@ def test_a_trusted_parent_does_not_cover_a_nested_repository(root):
     assert T.trust_state(outer) is None
 
 
+def _other_spellings(path) -> list:
+    """Keys that name `path` but that Claude Code does not find when it looks up its real path: a trailing
+    slash everywhere; on Windows also backslashes and another drive-letter or folder case."""
+    exact = F(path)
+    out = [exact + "/"]
+    if os.name == "nt":
+        flip = exact[0].lower() if exact[0].isupper() else exact[0].upper()
+        out += [exact.replace("/", "\\"), flip + exact[1:], exact.upper()]
+    return out
+
+
+def test_trust_counts_only_under_the_key_claude_code_looks_up(root):
+    """Claude Code looks a folder up by its real path, letter for letter (forward slashes on Windows): an
+    entry spelled another way is not found, so it must not read as trusted here either."""
+    repo = make_repo(root / "Repo", GH + "example-user/repo")
+    for key in _other_spellings(repo):
+        claude_file({key: {"hasTrustDialogAccepted": True}})
+        assert T.trust_state(repo) is False, key
+        assert T.is_trusted(T.read_claude_config().projects, F(repo), resolved=True) is False, key
+        assert T.spelled_elsewhere(T.read_claude_config().projects, F(repo), resolved=True) == [key]
+        note = T.trust_note(repo)
+        assert json.dumps(key) in note and json.dumps(F(repo)) in note and "letter for letter" in note
+    claude_file({F(repo): {"hasTrustDialogAccepted": True}, _other_spellings(repo)[0]: {"hasTrustDialogAccepted": True}})
+    assert T.trust_state(repo) is True and T.trust_note(repo) == ""
+    assert T.spelled_elsewhere(T.read_claude_config().projects, F(repo), resolved=True) == []
+
+
+def test_inside_a_repository_entries_count_up_to_its_root_only(root):
+    repo = make_repo(root / "repo", GH + "example-user/repo")
+    (repo / "src" / "deep").mkdir(parents=True)
+    claude_file({F(repo / "src"): {"hasTrustDialogAccepted": True}})
+    assert T.trust_state(repo / "src" / "deep") is True        # the CLI walks up from the folder to the root
+    assert T.trust_state(repo) is False
+    claude_file({F(root): {"hasTrustDialogAccepted": True}})
+    assert T.trust_state(repo / "src") is False                # not past the repository root
+
+
+def test_sync_reach_names_the_depth_a_repository_needs(root):
+    make_repo(root / "flat")
+    make_repo(root / "group" / "repo")
+    make_repo(root / "a" / "b" / "c" / "repo")
+    outer = make_repo(root / "outer")
+    make_repo(outer / "inner")
+    make_repo(root / "x" / ".hidden" / "repo")
+    assert T.sync_reach(F(root / "flat"), F(root)) == 0
+    assert T.sync_reach(F(root / "group" / "repo"), F(root)) == 0
+    assert T.sync_reach(F(root / "a" / "b" / "c" / "repo"), F(root)) == 4
+    assert T.sync_reach(F(outer / "inner"), F(root)) == 2       # inside another repository: --depth only
+    assert T.sync_reach(F(root / "x" / ".hidden" / "repo"), F(root)) is None
+    assert T.sync_reach(F(root / "flat"), F(root / "group")) is None
+
+
+def test_status_and_sync_reach_a_repository_below_a_group_folder(root, monkeypatch, capsys):
+    """<root>/group/repo is found by the default scan; a repository inside another one still needs --depth."""
+    deep = make_repo(root / "group" / "repo", GH + "example-user/repo")
+    outer = make_repo(root / "outer", GH + "example-user/outer")
+    inner = make_repo(outer / "inner", GH + "example-user/inner")
+    levels_file(trusted_root(root))
+    claude_file({F(outer): {"hasTrustDialogAccepted": True}})
+    assert gnomonkit.main(["trust", "status", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    rows = {x["repo"]: x["trusted"] for r in data["roots"] for x in r["repos"]}
+    assert rows == {F(deep): False, F(outer): True}
+    out = at_terminal(monkeypatch, WORD + "\n")
+    assert gnomonkit.main(["trust", "sync"]) == 0, out.getvalue()
+    after = json.loads(Path(T.claude_json_path()).read_text(encoding="utf-8"))["projects"]
+    assert after.get(F(deep)) == {"hasTrustDialogAccepted": True} and F(inner) not in after
+    out = at_terminal(monkeypatch, WORD + "\n")
+    assert gnomonkit.main(["trust", "sync", "--depth", "2"]) == 0, out.getvalue()
+    after = json.loads(Path(T.claude_json_path()).read_text(encoding="utf-8"))["projects"]
+    assert after.get(F(inner)) == {"hasTrustDialogAccepted": True}
+
+
+def test_status_names_an_entry_claude_code_does_not_find(root, capsys):
+    repo = make_repo(root / "repo", GH + "example-user/repo")
+    levels_file(trusted_root(root))
+    other = _other_spellings(repo)[-1]
+    claude_file({other: {"hasTrustDialogAccepted": True}})
+    assert gnomonkit.main(["trust", "status", "--json"]) == 0
+    (row,) = [x for r in json.loads(capsys.readouterr().out)["roots"] for x in r["repos"]]
+    assert row["trusted"] is False and row["spelled_elsewhere"] == [other]
+    assert gnomonkit.main(["trust"]) == 0
+    text = capsys.readouterr().out
+    assert "pending" in text and "does not find" in text
+
+
 def _worktree(main, wt):
     """A linked worktree of `main` at `wt`, laid out as `git worktree add` leaves it."""
     wt_git = main / ".git" / "worktrees" / wt.name
@@ -366,6 +468,17 @@ def test_the_trust_fix_for_a_worktree_names_its_main_checkout(root):
     fix = d.trust_fix(wt)
     assert F(main) in fix and "no trust prompt inside a worktree" in fix and str(wt) not in fix
     assert "worktree" not in d.trust_fix(main)
+
+
+def test_candidates_look_inside_repositories_only_when_nested(root):
+    outer = make_repo(root / "outer", GH + "example-user/outer")
+    inner = make_repo(outer / "inner", GH + "example-user/inner")
+    grouped = make_repo(root / "group" / "repo", GH + "example-user/repo")
+    levels_file(trusted_root(root))
+    found, _ = T.candidates(T.load_levels(), {}, depth=T.SYNC_DEPTH, nested=False)
+    assert sorted(c.repo for c in found) == sorted([F(grouped), F(outer)])
+    found, _ = T.candidates(T.load_levels(), {}, depth=2)
+    assert sorted(c.repo for c in found) == sorted([F(grouped), F(outer), F(inner)])
 
 
 def test_sync_finds_nested_repositories_only_when_asked_to_look_deeper(root):
@@ -478,24 +591,22 @@ def test_a_new_entry_is_one_insertion_laid_out_like_its_neighbours(root, style):
         assert "\n\t\t" + json.dumps(F(repo)) in new
 
 
-def test_an_entry_spelled_another_way_is_edited_in_place(root):
+def test_an_entry_spelled_another_way_gets_the_key_and_the_exact_entry_beside_it(root):
+    """Claude Code does not find an entry spelled another way, so the writer adds the one it looks up; the
+    other spelling gets the key too (a terminal opened under that spelling finds it)."""
     repo = make_repo(root / "repo")
-    key = F(repo) + "/"
-    if os.name == "nt":
-        key = key.replace("/", "\\").upper()
+    key = _other_spellings(repo)[-1]
     text = json.dumps({"projects": {key: {"allowedTools": []}}}, indent=2)
     new, changes = TW.edit_text(text, [F(repo)], json.loads(text)["projects"])
-    assert changes == [(F(repo), key, "added key")]
-    assert json.loads(new) == {"projects": {key: {"allowedTools": [], "hasTrustDialogAccepted": True}}}
+    assert sorted(changes) == sorted([(F(repo), F(repo), "added entry"), (F(repo), key, "added key")])
+    assert json.loads(new) == {"projects": {key: {"allowedTools": [], "hasTrustDialogAccepted": True},
+                                            F(repo): {"hasTrustDialogAccepted": True}}}
 
 
-@pytest.mark.skipif(os.name != "nt", reason="drive-letter keys exist only on Windows")
-def test_a_new_key_follows_the_files_own_spelling_on_windows(root):
+def test_a_new_key_is_the_one_claude_code_looks_up_whatever_the_files_style(root):
     repo = make_repo(root / "repo")
-    back = {"C:\\one": {}, "C:\\two": {}, "d:/three": {}}
-    assert TW.spelling(F(repo), back) == F(repo).replace("/", "\\")
-    fwd = {"c:/one": {}, "c:/two": {}}
-    assert TW.spelling(F(repo), fwd) == F(repo)[0].lower() + F(repo)[1:]
+    assert TW.spelling(F(repo)) == F(repo)
+    assert TW.spelling(F(repo) + "/", {"c:\\one": {}, "c:\\two": {}}) == F(repo)
 
 
 def test_layouts_it_cannot_edit_safely_are_refused(root):
@@ -726,7 +837,25 @@ class Pipe(io.StringIO):
         return False
 
 
+def owner_shell(monkeypatch):
+    """The owner's own shell: a made-up process table with no Claude session among this process's parents (the
+    owner checks read ancestry, not just the terminal), and no agent variables."""
+    import gk_grants as GK
+    for v in GK.HINT_VARS:
+        monkeypatch.delenv(v, raising=False)
+    me = os.getpid()
+    monkeypatch.setattr(GK, "process_table", lambda: [
+        {"pid": me, "ppid": 990202, "name": "python.exe", "created": 300},
+        {"pid": 990202, "ppid": 990201, "name": "bash.exe", "created": 200},
+        {"pid": 990201, "ppid": 1, "name": "explorer.exe", "created": 100, "exe": "C:\\Windows\\explorer.exe"}])
+    monkeypatch.setattr(GK, "_system_exe", lambda exe, windows=None: bool(exe))   # a root must sit in a system folder
+    monkeypatch.setattr(GK, "_console", lambda stream: True)    # the owner is at a console
+    GK.forget_caller()
+    monkeypatch.setattr(GK, "runtime_sessions", lambda: [])
+
+
 def at_terminal(monkeypatch, answers=""):
+    owner_shell(monkeypatch)
     out = Term()
     monkeypatch.setattr(C, "_is_console", lambda stream: True)   # stands in for a console on Windows
     monkeypatch.setattr(sys, "stdin", Term(answers))
@@ -755,7 +884,7 @@ def test_sync_refuses_without_a_terminal_and_changes_nothing(tree, home):
     r = subprocess.run([sys.executable, str(CORE / "gnomonkit.py"), "trust", "sync"], input=WORD + "\n",
                        capture_output=True, text=True, env=dict(os.environ),
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert r.returncode == 2 and "refused" in r.stderr and "terminal" in r.stderr
+    assert r.returncode == 2 and "refused" in r.stderr and "on the board" in r.stderr
     assert Path(T.claude_json_path()).read_bytes() == before
     assert not os.path.exists(T.trust_home())
 
@@ -1024,7 +1153,8 @@ def test_thousands_of_repositories_and_entries_stay_inside_the_hooks_time(root, 
     assert {k: v for k, v in projects.items() if k in others} == others
     assert len(projects) == n_repos + n_other
     msg, took = hook()                                          # nothing left to do
-    assert msg == "" and took < 3.0, took
+    # quick, and still under the hook's 10 s timeout that the 5x widening would pass (starts a Python)
+    assert msg == "" and took < 8.0, took
 
 
 # ---- the owner's real-session check (tests/manual): it does nothing unless asked ---------------------------
@@ -1062,13 +1192,15 @@ def test_setup_security_writes_levels_beside_the_grants(root, monkeypatch, home)
     gpath.write_text('version = 1\n\n[[grant]]\nfrom = "%s/*"\nto = ["same-project"]\nactions = ["spawn"]\n'
                      'agents = ["claude"]\n' % F(root), encoding="utf-8")
     monkeypatch.setenv("GNOMONKIT_PROJECTS_ROOT", str(root))
-    answers = ["", "trusted", "", "example-user, example-org", "", str(root / "vault"), "never", "", WORD]
+    answers = ["", "trusted", "", "0", "2", "example-user, example-org", "", str(root / "vault"), "never", "",
+               WORD]
     out = at_terminal(monkeypatch, "\n".join(answers) + "\n")
     assert TC.security_setup(None) == 0, out.getvalue()
+    assert "whole number from 1 to" in out.getvalue()                    # 0 is asked again
     lv = T.load_levels()
-    assert lv.ok and [(r.root, r.level, r.auto, r.owners, r.local_only) for r in lv.roots] == [
-        (F(root), "trusted", True, ["example-user", "example-org"], False), (F(root / "vault"), "never", False, [],
-                                                                             False)]
+    assert lv.ok and [(r.root, r.level, r.auto, r.auto_depth, r.owners, r.local_only) for r in lv.roots] == [
+        (F(root), "trusted", True, 2, ["example-user", "example-org"], False),
+        (F(root / "vault"), "never", False, 1, [], False)]
     assert len(G.load().grants) == 1                                       # the grants are kept
     assert Path(str(gpath) + ".bak").exists()
     assert trust_audit()[-1]["event"] == "levels-setup"
@@ -1110,6 +1242,10 @@ with open(os.path.join(state, "calls.jsonl"), "a", encoding="utf-8") as fh:
 if args[:1] == ["agents"]:
     p = os.path.join(state, "agents.json")
     sys.stdout.write(open(p, encoding="utf-8").read() if os.path.exists(p) else "[]")
+elif "--bg" in args and os.environ.get("FAKE_CLAUDE_REFUSE_TRUST"):
+    sys.stderr.write("Error: Workspace not trusted. Run `claude` in %s once and accept the trust prompt, then "
+                     "retry.\n" % os.getcwd())
+    sys.exit(1)
 elif "--bg" in args:
     sys.stdout.write("bg42\n")
 else:
@@ -1141,8 +1277,9 @@ def dispatch(tmp_path, home, root):
             text += "\n[[trust]]\n" + "".join("%s = %s\n" % (k, json.dumps(v)) for k, v in t.items())
         gpath.write_text(text, encoding="utf-8")
 
-    def run(*args, plain=False, stdin=""):
+    def run(*args, plain=False, stdin="", extra=None):
         e = {k: v for k, v in env.items() if not (plain and k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID"))}
+        e.update(extra or {})
         r = subprocess.run([sys.executable, str(DISPATCH), *args], capture_output=True, text=True, env=e,
                            input=stdin, encoding="utf-8", cwd=str(root / "alpha"),
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1212,6 +1349,48 @@ def test_dispatch_sees_a_nested_repository_as_untrusted(dispatch, root):
     assert "NOT accepted" in out
     rc, out, _ = dispatch["run"]("spawn", "alpha", "--task", "t", "--prompt", "synthetic", "--dry-run")
     assert "folder trust: accepted" in out
+
+
+def test_a_trust_refusal_from_a_real_start_is_reported_as_one(dispatch, root):
+    make_repo(root / "alpha", GH + "example-user/alpha")
+    dispatch["levels"](trusted_root(root))
+    claude_file({F(root / "alpha"): {"hasTrustDialogAccepted": True}})   # this reading says accepted...
+    rc, out, err = dispatch["run"]("spawn", "alpha", "--task", "t", "--prompt", "synthetic", "--json",
+                                   extra={"FAKE_CLAUDE_REFUSE_TRUST": "1"})   # ...and the CLI refuses
+    assert rc == 1
+    plan = json.loads(out)
+    assert plan["refused"] == "trust"
+    assert "refused" in plan["error"] and "for workspace trust" in plan["error"]
+    assert "Workspace not trusted" in plan["error"] and "To fix:" in plan["error"] and "trust sync" in plan["error"]
+    assert "exited 1" not in plan["error"]
+
+
+def test_a_dry_run_says_not_accepted_for_an_entry_claude_code_does_not_find(dispatch, root):
+    make_repo(root / "alpha", GH + "example-user/alpha")
+    dispatch["levels"](trusted_root(root))
+    other = _other_spellings(root / "alpha")[-1]
+    claude_file({other: {"hasTrustDialogAccepted": True}})
+    rc, out, err = dispatch["run"]("spawn", "alpha", "--task", "t", "--prompt", "synthetic", "--dry-run")
+    assert rc == 0, err
+    assert "NOT accepted" in out and json.dumps(other) in out and "letter for letter" in out and "trust sync" in out
+    rc, _, err = dispatch["run"]("spawn", "alpha", "--task", "t", "--prompt", "synthetic")
+    assert rc == 2 and "letter for letter" in err and dispatch["bg"]() == []
+
+
+def test_the_trust_fix_names_the_depth_trust_sync_needs(dispatch, root):
+    grouped = make_repo(root / "group" / "repo", GH + "example-user/repo")
+    make_repo(root / "alpha", GH + "example-user/alpha")
+    inner = make_repo(root / "alpha" / "inner", GH + "example-user/inner")
+    deep = make_repo(root / "a" / "b" / "c" / "d" / "e" / "f" / "repo", GH + "example-user/repo")
+    dispatch["levels"](trusted_root(root))
+    claude_file({})
+    rc, out, err = dispatch["run"]("spawn", str(grouped), "--task", "t", "--prompt", "synthetic", "--dry-run")
+    assert rc == 0, err
+    assert "Trust now on the board" in out and "--depth" not in out
+    rc, out, _ = dispatch["run"]("spawn", str(inner), "--task", "t", "--prompt", "synthetic", "--dry-run")
+    assert "trust sync --depth 2`" in out
+    rc, out, _ = dispatch["run"]("spawn", str(deep), "--task", "t", "--prompt", "synthetic", "--dry-run")
+    assert "would not reach it" in out and "accept the trust prompt" in out
 
 
 # ---- the shared module ships twice, identically ----------------------------------------------------

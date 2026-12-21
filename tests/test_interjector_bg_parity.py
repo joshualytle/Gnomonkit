@@ -20,7 +20,7 @@ HOOK = HOOKS / "interject_hook.py"
 SID = "33333333-0000-4000-8000-0000000000aa"
 
 HIST_SRC = ("import sys\nq=sys.argv[-1].lower()\n"
-            "print('2026-01-02 bucket region: you said use eu-west-2' if 'region' in q else '')\n")
+            "print('2026-01-02 for the bucket region you said to use eu-west-2 from now on.' if 'region' in q else '')\n")
 
 
 def base_env(home: Path) -> dict:

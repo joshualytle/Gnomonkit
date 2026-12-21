@@ -26,6 +26,27 @@ import sys
 from . import _common as C
 from . import _lessons as L
 
+_HOOKS = os.path.join(C.core_dir(), "hooks")
+if _HOOKS not in sys.path:
+    sys.path.insert(0, _HOOKS)
+
+import gk_grants as G  # noqa: E402
+
+
+def _require_owner_or_orchestrator(what: str) -> None:
+    """pin, retire and reword change what every session is shown: the owner (a terminal, the board or the
+    phone) or the orchestrator, found by process ancestry, never by a variable or a flag. Any other session is
+    refused, and the refusal names the route that exists: ask the orchestrator with session-dispatch's `say`."""
+    c = G.who()
+    if G.is_owner(c):
+        return                          # a process no person started counts as a session: a sub can make one
+    sid = str(c.get("session") or "")
+    if sid and G.holds_orchestrator(sid):
+        return
+    raise C.CommandError("%s changes what every session is shown, so only the owner and the orchestrator make that "
+                         "change. To have it done, tell the orchestrator with session-dispatch's `say`; it puts "
+                         "the change to the owner." % what)
+
 
 def register(sub) -> None:
     p = sub.add_parser("lessons", help="the lessons register: add, list, pin, retire, import, candidates",
@@ -39,6 +60,9 @@ def register(sub) -> None:
     q.add_argument("--entry", action="store_true", help="a hand-written standing entry, shown as E<n>; outranks lessons")
     q.add_argument("--by", choices=("user", "agent"), default="user", help="who wrote it (default user)")
     q.add_argument("--pin", action="store_true", help="show it at every session start")
+    q.add_argument("--corrected", action="store_true",
+                   help="it was learned in a session where the owner was correcting the agent (shown marked)")
+    q.add_argument("--evidence", metavar="DATE", help="date of its newest evidence, YYYY-MM-DD (default today)")
     g = q.add_mutually_exclusive_group()
     g.add_argument("--same-as", metavar="ID", help="it is this existing lesson: add the session to it")
     g.add_argument("--new", action="store_true", help="it is new, even though a similar one exists")
@@ -88,7 +112,7 @@ def _load() -> tuple:
 
 def _line(i: dict) -> str:
     flags = [f for f, on in (("pinned", i["pinned"]), ("retired", i["retired"])) if on]
-    return ("%s %s %s" % (L.tag(i, ""), i["text"], "(" + ", ".join(flags) + ")" if flags else "")).rstrip()
+    return ("%s %s %s" % (L.line_tag(i, ""), i["text"], "(" + ", ".join(flags) + ")" if flags else "")).rstrip()
 
 
 # ---- add, reword, pin, retire --------------------------------------------------------------------
@@ -97,7 +121,7 @@ def cmd_add(args) -> int:
     try:
         it, how = L.add(items, " ".join(args.text), scope=args.scope, source=args.source,
                         kind="entry" if args.entry else "lesson", by=args.by, same_as=args.same_as, new=args.new,
-                        pinned=args.pin)
+                        pinned=args.pin, corrected=args.corrected, evidence=args.evidence)
     except L.NearDuplicate as d:
         print("A similar item is already in the register:", file=sys.stderr)
         for s, i in d.matches[:3]:
@@ -116,14 +140,22 @@ def cmd_add(args) -> int:
 
 
 def _change(args, fn) -> int:
+    _require_owner_or_orchestrator("`lessons %s`" % getattr(args, "lessons_cmd", "change"))
     items, path, _ = _load()
     try:
         it = L.find(items, args.id)
     except ValueError as e:
         raise C.CommandError(str(e)) from None
+    before = {k: it.get(k) for k in ("pinned", "retired", "text", "owner", "was")}
     msg = fn(it)
     it["updated"] = L._now()
     L.save(items, path)
+    # Logged with the old values, so the change can be undone: pin with `--off`, retire with `--undo`, a reword by
+    # rewording back to the logged text.
+    c = G.who()
+    G.audit_append({"event": "lessons", "action": getattr(args, "lessons_cmd", "change"), "id": it.get("id"),
+                    "by": "owner" if G.is_owner(c) else "orchestrator", "session": str(c.get("session") or "")[:8],
+                    "before": before})
     print(msg)
     return 0
 
@@ -149,7 +181,12 @@ def cmd_reword(args) -> int:
         raise C.CommandError(str(e)) from None
 
     def f(it):
+        # The owner's (or, at their word, the orchestrator's) rewording is a correction: the old wording is kept
+        # so copies of it in the register can be retired from injection, and the item is dated by it.
+        if it["text"] != text:
+            it["was"] = (list(it.get("was") or []) + [it["text"]])[-L.WAS_MAX:]
         it["text"] = text
+        it["owner"] = L._now()[:10]
         return "%s reworded: %s" % (L.label(it), text)
     return _change(args, f)
 
@@ -164,6 +201,11 @@ def cmd_list(args) -> int:
     print("Lessons register: %s (%s), %d items%s" % (path, where, len(shown), "" if args.all else ", retired hidden"))
     for i in sorted(shown, key=lambda i: (not i["pinned"], i["kind"] != "entry", -i["n"], i["id"])):
         print("  " + _line(i))
+    why = L.withheld(items)
+    if why:
+        print("Withheld from injection:")
+        for i in sorted((i for i in items if i["id"] in why), key=lambda i: i["id"]):
+            print("  %s %s" % (L.label(i), why[i["id"]]))
     if not items:
         print("  (empty) Add one with: %s" % C.command_line("lessons", "add", '"<the lesson>"', "--scope", "everywhere"))
     return 0
@@ -182,6 +224,9 @@ def cmd_import(args) -> int:
     print("%s %d new, %d merged into existing items, %d skipped (retired, rejected or unreadable)%s."
           % ("would import:" if args.dry_run else "imported:", counts["added"], counts["merged"], counts["skipped"],
              "" if args.dry_run else " -> " + path))
+    if counts.get("withheld"):
+        print("  %d were left out: each makes an owner-only claim or restates a refusal without the owner's dated quote."
+              % counts["withheld"])
     if counts["unpinned"]:
         print("  %d came pinned in the file and %s unpinned: a pinned item is put in front of every session. "
               "Read them (%s), then pin the ones you want (%s), or import again with --keep-pins."

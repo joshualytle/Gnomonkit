@@ -42,6 +42,23 @@ def gnomonkit_home() -> str:
     return os.path.abspath(os.path.expanduser(raw)) if raw else os.path.join(os.path.expanduser("~"), ".gnomonkit")
 
 
+def scheduler_refusal() -> str:
+    """Why this process may not register, change or remove a scheduled task, systemd unit or launchd agent (an
+    empty string when it may): a test run, or a Gnomonkit home or script inside the temporary folder or a test's
+    folder, is never the real machine (#815)."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GK_UNDER_TEST"):
+        return "a test run may not change the real scheduler"
+    try:
+        import tempfile
+        tmp = os.path.realpath(tempfile.gettempdir())
+        for p in (os.path.realpath(gnomonkit_home()), os.path.realpath(os.path.abspath(__file__))):
+            if p == tmp or p.startswith(tmp + os.sep) or any(x.startswith("pytest-of-") for x in p.split(os.sep)):
+                return "%s is inside the temporary folder or a test run's folder, so it is not the real one" % p
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def core_dir() -> str:
     """The core plugin's root (the folder holding gnomonkit.py, hooks/ and skills/)."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -481,16 +498,18 @@ def dumps(data: dict, layout=(), header: str = "") -> str:
 # ---- the personal profile schema ---------------------------------------------------------------
 class Setting:
     """One key of the profile. kind: choice | int | number | bool | list | text | path | repo | tracker (a repo, or an Azure DevOps project).
-    store: where `gnomonkit profile set` writes it (personal | machine | subscription).
+    store: where `gnomonkit profile set` writes it (personal | machine | plan: the plan status file).
     option: the plugin option that, when set, wins over the profile (CLAUDE_PLUGIN_OPTION_<option>,
     then GNOMONKIT_<option>)."""
 
-    __slots__ = ("key", "kind", "label", "default", "choices", "group", "option", "store", "max_len")
+    __slots__ = ("key", "kind", "label", "default", "choices", "group", "option", "store", "max_len", "minimum",
+                 "max_items")
 
     def __init__(self, key, kind, label, default=None, choices=(), group="default", option=None,
-                 store="personal", max_len=120):
+                 store="personal", max_len=120, minimum=0, max_items=20):
         self.key, self.kind, self.label, self.default = key, kind, label, default
         self.choices, self.group, self.option, self.store, self.max_len = tuple(choices), group, option, store, max_len
+        self.minimum, self.max_items = minimum, max_items  # int: lowest valid value; list: most items
 
     @property
     def table(self) -> str:
@@ -502,6 +521,13 @@ class Setting:
 
 
 DEFAULT_ALWAYS_CONFIRM = ("deleting data", "force-pushes and history rewrites", "publishing anything")
+# List settings that profiles written by hand before the key was in the schema hold as one comma-separated
+# string; their readers accept both forms, so the check does too.
+LIST_OR_TEXT = frozenset({"dispatch.paused_projects"})
+# Model settings take what the interjector's roles.valid_model takes, so a stored value never reaches a command line
+# it could change the meaning of.
+MODEL_KEYS = frozenset({"dispatch.primary_model"})
+_MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9.\[\]-]{0,63}$")
 
 SCHEMA = (
     # The default set: asked in one message at first-run setup, each with its default shown.
@@ -511,11 +537,24 @@ SCHEMA = (
     Setting("working.remote", "choice", "Work remotely or from the phone a lot (yes: sessions start with Remote "
             "Control; saved by `setup remote on`)", "no", ("yes", "no")),
     Setting("context.context_budget", "int", "Context budget in tokens (0 = off)", 250000, option="CONTEXT_BUDGET"),
+    Setting("context.orchestrator_budget", "int", "An orchestrating primary's context budget in tokens, lower so it "
+            "works from a small context (0 = the ordinary budget; the project's "
+            "GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET wins)", 150000),
     Setting("context.max_compactions", "int", "Automatic compactions before the handoff is written (0 = off)", 2,
             option="MAX_COMPACTIONS"),
     Setting("context.manual_compactions", "int",
             "Manual /compact runs allowed after that before a fresh session is advised", 1,
             option="MANUAL_COMPACTIONS"),
+    Setting("context.auto_handoff", "bool",
+            "When a primary past its budget does not hand off, dispatch starts its successor from its handoff file "
+            "(needs the interjector and your grants)", True, group="advanced"),
+    Setting("context.hard_line", "int",
+            "A primary's hard line in tokens: past its budget it hands off at the next task boundary, past this "
+            "line the hand-off is forced (0 = automatic: 30% over the budget, under the compaction window)", 0,
+            group="advanced"),
+    Setting("context.orchestrator_start", "choice",
+            "What the orchestrating primary is given at session start (lean leaves out the skill routing map and "
+            "the always-load lessons other than pinned ones)", "lean", ("lean", "full"), group="advanced"),
     Setting("machine.shell", "choice", "Shell that commands are written for (asked only when several exist)",
             None, store="machine"),
     Setting("machine.kind", "choice", "Personal or work machine (unknown, for rather not say, counts as work)",
@@ -543,18 +582,44 @@ SCHEMA = (
             "vscode: a VS Code tab, on the phone only while it is open; any: a tab where the code command is found, "
             "else terminal)",
             "any", ("any", "terminal", "vscode"), group="advanced"),
-    Setting("dispatch.cleanup", "choice", "Session cleanup when a sub-session settles (off: report the leftovers "
-            "only; safe: remove the merged, clean, labelled ones and report the rest; ask: list everything for "
-            "you to approve)", "off", ("off", "safe", "ask"), group="advanced"),
+    Setting("dispatch.primary_model", "text", "Model a primary session dispatch starts runs on (a Claude Code alias "
+            "or model id; unset: a handoff keeps the retiring primary's model, else your own default)", "",
+            group="advanced", max_len=64),
+    Setting("dispatch.cleanup", "choice", "Session cleanup when a sub-session settles (safe: remove the merged, clean, labelled ones and report "
+            "the rest; off: report the leftovers only; ask: list everything for you to approve)", "safe", ("off", "safe", "ask"), group="advanced"),
+    Setting("dispatch.sub_remote_control", "choice", "Whether the sub-sessions dispatch starts get Remote Control "
+            "(follow: as Claude Code's remoteControlAtStartup says, each then leaving an entry in the Claude app's "
+            "list that only you can archive; off: never). Primaries are not affected", "follow", ("follow", "off"),
+            group="advanced"),
+    Setting("dispatch.branch_limit", "int", "How many branches a project may hold (local or on origin, the default "
+            "branch left out) before the close-out pass names it (0 = no limit)", 30, group="advanced"),
+    Setting("dispatch.paused_projects", "list", "Paused projects: no session in them is resumed after a usage "
+            "limit, and a planning session puts them last (folder names, or absolute folders)", [],
+            group="advanced", max_len=260),
     Setting("orchestrator.model", "text", "Orchestrator model (empty: haiku for claude and api; required for ollama)",
             None, group="advanced", max_len=80),
-    Setting("plan.label", "text", "Plan name (written to the subscription file)", None, group="advanced",
-            store="subscription", max_len=60),
-    Setting("plan.monthly_usd", "number", "Plan price per month in USD (written to the subscription file)", None,
-            group="advanced", store="subscription"),
+    Setting("plan.label", "text", "Claude plan name (written to the plan status file; unset: unknown)", None,
+            group="advanced", store="plan", max_len=60),
+    Setting("plan.monthly_usd", "number", "Plan price per month in USD (plan status file; unset: from the plan table)",
+            None, group="advanced", store="plan"),
+    Setting("plan.bill_day", "int", "Day of the month the plan is billed, 1-31 (plan status file; unset: unknown)",
+            None, group="advanced", store="plan"),
+    Setting("plan.api_credit_usd", "number", "API credit the plan includes each cycle in USD, 0 for none (plan status "
+            "file; unset: unknown, never taken from a table)", None, group="advanced", store="plan"),
     Setting("delivery.ci", "choice", "CI", None, ("self-hosted", "hosted", "none"), group="advanced"),
     Setting("delivery.ci_runner_label", "text", "Self-hosted runner label", None, group="advanced", max_len=60),
+    Setting("delivery.ci_runner_projects", "list", "Projects that may use CI runners (folders or names); in any "
+            "other a runner job, runner start or workflow run is refused unless you approve a request with "
+            "`gnomonkit ci allow` (empty: the CI-runner guard is off)", [], group="advanced", option="CI_RUNNER_PROJECTS"),
     Setting("delivery.hosted_minutes_budget", "int", "Hosted CI minutes per month", None, group="advanced"),
+    Setting("delivery.hosted_ci_account", "text", "Account the hosted CI minutes are billed to (a user name, or "
+            "org:<name>), whose usage report the hosted-CI shares are checked against", None, group="advanced",
+            max_len=80),
+    Setting("delivery.hosted_ci_shares", "list", "Reserved hosted CI minutes per project per month, as "
+            "<repository>=<minutes>; past its share a project's new hosted runs are refused (empty: off)", [],
+            group="advanced", max_len=260),
+    Setting("delivery.hosted_ci_warn_pct", "int", "Share of a project's hosted CI minutes (percent) from which "
+            "its sessions are warned", 80, group="advanced"),
     Setting("code.style", "text", "Code style, in one short line", None, group="advanced", max_len=200),
     Setting("paths.scratch_root", "path", "Scratch folder", "~/.gnomonkit/scratch", group="advanced",
             option="SCRATCH_ROOT"),
@@ -590,8 +655,217 @@ SCHEMA = (
             group="advanced"),
     Setting("projects.repos", "list", "Repos (owner/name) that `project sync --all` keeps cloned", [],
             group="advanced"),
+    Setting("ram.commit_floor_gb", "number", "Free commit in GB below which `gnomonkit ram` warns (Windows; "
+            "0 = off)", 4, group="advanced", option="RAM_COMMIT_FLOOR_GB"),
+    Setting("ram.watch_minutes", "int", "Minutes between memory watch passes (`gnomonkit ramwatch`; the task "
+            "takes a new value at `ramwatch install`)", 5, group="advanced"),
+    Setting("ram.trim_used_pct", "number", "Physical memory in use, in percent, at which the memory watch trims "
+            "(0 = never)", 85, group="advanced", option="RAM_TRIM_USED_PCT"),
+    Setting("ram.commit_hold_pct", "number", "Commit charge, in percent of its limit, at which heavy jobs hold "
+            "(0 = off; the ram.commit_floor_gb floor still holds them)", 92, group="advanced",
+            option="RAM_COMMIT_HOLD_PCT"),
+    Setting("ram.trim_steps", "list", "What a trim empties, in order (working_sets, modified, standby, "
+            "standby_low)", ["working_sets", "modified", "standby"], group="advanced"),
+    Setting("ram.trim_cooldown_minutes", "int", "Minutes between two trims by the memory watch", 15,
+            group="advanced"),
+    Setting("ram.alert_cooldown_minutes", "int", "Minutes between two memory alerts", 60, group="advanced"),
+    Setting("ram.reap", "choice", "Leftover helper processes the memory watch finds: off, dry-run (logged, never "
+            "stopped) or on (stopped)", "dry-run", ("off", "dry-run", "on"), group="advanced"),
+    Setting("ram.reap_names", "list", "Process names the memory watch may stop once provably left over",
+            ["flutter_tester", "dart", "dartaotruntime", "node"], group="advanced"),
+    Setting("ram.reap_min_age_minutes", "int", "Minutes a process must have run before the memory watch may "
+            "stop it", 30, group="advanced"),
+    Setting("ram.worktree_roots", "list", "Folders holding worktrees, besides .claude/worktrees (a helper whose "
+            "worktree is gone is left over)", [], group="advanced"),
+    Setting("ram.game_processes", "list", "Your games list: process names that turn game mode on while they run "
+            "(window-showing jobs wait, one trim)", [], group="advanced"),
+    Setting("ram.explain_margin_points", "number", "Percentage points under the commit hold line from which the "
+            "memory watch records why commit is high (the breakdown)", 5, group="advanced"),
+    Setting("ram.explain_large_gb", "number", "GB of commit no process holds, or of kernel pool, from which the "
+            "breakdown also records the pool's top tags (0 = never)", 4, group="advanced"),
+    Setting("ram.trim_overdue_hours", "int", "Hours over a memory line with no trim after which the watch reports "
+            "it (0 = off)", 24, group="advanced"),
+    Setting("ram.history_minutes", "int", "Minutes between samples in the memory watch's rolling history "
+            "(`ram/history.jsonl`: what grows, how fast, since when; 0 = no history)", 5, group="advanced"),
+    Setting("ram.history_keep_hours", "int", "Hours of memory history the watch keeps", 168, group="advanced"),
+    Setting("ram.growth_alert_gb_per_hour", "number", "GB per hour at which a steadily growing program, pool tag "
+            "or unheld remainder raises an alert before the commit line is reached (0 = off)", 1,
+            group="advanced"),
+    Setting("ram.growth_alert_share_pct", "number", "Percent of the commit limit one climber may take in an hour "
+            "before the watch alerts (0 = off)", 5, group="advanced"),
+    Setting("ram.burst_jump_points", "number", "Percentage points physical memory or commit may rise between two "
+            "watch passes before the watch records who the top growers are (`ram/bursts.jsonl`, with command lines "
+            "and owning sessions; memory over a line or an alert always records; 0 = only those)", 8,
+            group="advanced"),
+    Setting("ram.burst_cooldown_minutes", "int", "Minutes between two burst records (an alert always records)", 10,
+            group="advanced"),
+    Setting("ram.burst_groups", "int", "Programs a burst record names, biggest first", 5, group="advanced"),
+    Setting("ram.burst_procs", "int", "Processes a burst record lists per program, biggest first", 3,
+            group="advanced"),
+    Setting("game.detect_fullscreen", "bool", "Game mode turns on while the foreground app fills its whole screen "
+            "(full screen or borderless)", True, group="advanced"),
+    Setting("game.detect_libraries", "bool", "Game mode turns on while a program installed in a launcher's game "
+            "library runs (Steam, Epic and Xbox app folders, found with nothing set)", True, group="advanced"),
+    Setting("game.detect_load", "bool", "Game mode turns on while one process (the foreground one, or one installed "
+            "in a game library) holds sustained high GPU or CPU use", True, group="advanced"),
+    Setting("game.load_gpu_pct", "number", "GPU use in percent one process must hold for game mode (0 = ignore "
+            "the GPU)", 40, group="advanced"),
+    Setting("game.load_cpu_pct", "number", "Share of the whole CPU in percent one process must hold for game "
+            "mode (0 = ignore the CPU)", 25, group="advanced"),
+    Setting("game.load_window_seconds", "number", "Seconds the load must hold before game mode turns on",
+            60, group="advanced"),
+    Setting("game.load_ignore", "list", "Process names whose load never counts as play (browsers and players "
+            "showing video, local model runtimes, the agents' own tools)",
+            ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "vlc", "mpv", "obs64", "ollama",
+             "llama-server", "lms", "python", "pythonw", "node", "claude", "git", "dwm", "code"],
+            group="advanced"),
+    Setting("game.window_alone_counts", "bool", "A full-screen window, or a launcher's running-game report, "
+            "turns game mode on without any load (off: a window alone is never play)", False, group="advanced"),
+    Setting("game.library_roots", "list", "More folders whose running programs count as play (each a games "
+            "folder; the launchers' own libraries are found by themselves)", [], group="advanced"),
+    Setting("game.unload_models", "bool", "During game mode, unload the models a local model server holds "
+            "on the GPU (skipped quietly when no server runs)", True, group="advanced"),
+    Setting("game.model_server", "text", "Address of the local Ollama-style model server game mode unloads "
+            "(empty = none)", "http://127.0.0.1:11434", group="advanced", max_len=200),
+    Setting("game.fullscreen_ignore", "list", "Process names whose full-screen window never counts as play",
+            ["explorer", "lockapp", "searchhost", "shellexperiencehost", "startmenuexperiencehost", "steamwebhelper", "steamservice", "epicwebhelper", "epicgameslauncher", "eadesktop", "eabackgroundservice", "ubisoftconnect", "galaxyclient", "riotclientservices", "riotclientux", "riotclientuxrender", "battle.net", "overwolf"],
+            group="advanced"),
+    Setting("game.launchers", "list", "Game launchers whose running-game report turns game mode on (steam)",
+            ["steam"], group="advanced"),
+    Setting("game.linger_minutes", "number", "Minutes game mode stays on after play was last seen", 10,
+            group="advanced"),
+    Setting("game.local_models", "choice", "What a local-model call from a shipped path does while game mode is on: skip it, or run on the CPU only (never on the GPU)", "skip", ("skip", "cpu"), group="advanced"),
+    Setting("game.window_jobs", "choice", "What a queued job that shows a window does during play: wait until "
+            "play ends, or run hidden where the project's recipe says how (else wait)", "wait",
+            ("wait", "hidden"), group="advanced"),
+    Setting("game.memory_share_pct", "number", "Percent of physical memory the queue's jobs may hold together "
+            "during play (0 = no share limit)", 30, group="advanced"),
+    Setting("game.heavy_slots", "number", "Heavy queue jobs that may run at once during play (0 = the normal "
+            "queue.heavy_slots); running jobs and new ones also drop to below-normal priority", 1, group="advanced"),
+    Setting("game.session_throttle", "bool", "During play, every process in an agent session's tree (language "
+            "servers, helpers, tools started outside the queue) drops to below-normal priority and keeps off the "
+            "cores left to the game; back to normal when play ends", True, group="advanced"),
+    Setting("game.cores_for_game", "int", "Logical processors the session throttle leaves to the game during "
+            "play (-1 = a quarter of them, at least 2; 0 = priority only, no core change)", -1, group="advanced",
+            minimum=-1),
+    Setting("game.session_names", "list", "Process names that also count as an agent session for the session "
+            "throttle (for agent tools that keep no Claude Code session record); everything below one is throttled",
+            [], group="advanced"),
+    Setting("game.throttle_never", "list", "Process names the session throttle never touches, nor anything they start "
+            "unless an agent session runs below them (system, audio, input, game launcher and stream host "
+            "processes)",
+            ["system", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm", "explorer",
+             "audiodg", "fontdrvhost", "ctfmon", "sihost", "conhost", "taskmgr", "init", "systemd", "launchd",
+             "pulseaudio", "pipewire", "wireplumber", "xorg", "xwayland", "windowserver",
+             "steam", "steamwebhelper", "steamservice", "gameoverlayui", "epicgameslauncher", "epicwebhelper",
+             "eadesktop", "eabackgroundservice", "ubisoftconnect", "galaxyclient", "riotclientservices",
+             "battle.net", "xboxpcapp", "gamebar", "gamebarftserver", "sunshine", "parsecd", "nvcontainer",
+             "obs64", "obs", "textinputhost", "tabtip"], group="advanced", max_items=80),
+    Setting("ram.vm_cpu", "bool", "Read the CPU virtual machines use from the hypervisor counters on every "
+            "memory watch pass (one short read; Windows with Hyper-V, else it says not measured)", True,
+            group="advanced"),
+    Setting("game.vm_cpu_pct", "number", "When play starts, a virtual machine using more than this percent of "
+            "the host CPU is reported as a finding and throttled by the commands below (0 = off)", 25,
+            group="advanced"),
+    Setting("game.vm_throttle_command", "text", "Command that caps a busy virtual machine during play; {vm} is "
+            "its name (empty: report only)", None, group="advanced", max_len=300),
+    Setting("game.vm_undo_command", "text", "Command that lifts the cap again, run when play ends (or by "
+            "`ramwatch game vm-release`); {vm} is its name; without it no cap is applied", None, group="advanced",
+            max_len=300),
+    Setting("game.window_kinds", "list", "Queue job kinds that show a window or take focus", ["drive", "emulator"],
+            group="advanced"),
+    Setting("game.gpu_commands", "list", "Words in a command that mean it computes or renders on the GPU: the "
+            "queue holds such a job while the user plays (as it holds `--gpu` and `--kind gpu` jobs); `*` matches any "
+            "characters",
+            ["ollama run", "ollama serve", "llama-server", "llama-cli", "-hwaccel cuda", "*_nvenc"], group="advanced"),
+    Setting("game.window_commands", "list", "Words in a command that mean it shows a window or takes focus (the "
+            "game-mode guard and the queue read them; a project's recipes add more)",
+            ["flutter run", "flutter drive", "flutter emulators --launch", "emulator -avd", "--headed",
+             "Start-Process", "playwright codegen", "playwright open", "electron ."], group="advanced"),
+    Setting("game.report_hours", "number", "Hours the board and the session list show which held jobs started "
+            "after play ended", 4, group="advanced"),
+    Setting("ram.log_keep", "int", "Samples the memory watch log keeps (`ram/watch.jsonl`)", 2000,
+            group="advanced"),
+    Setting("queue.floor_gb", "number", "Free memory in GB a heavy job may not take the machine under "
+            "(`gnomonkit queue`; empty: ram.commit_floor_gb; 0 = no memory gate)", None, group="advanced",
+            option="QUEUE_FLOOR_GB"),
+    Setting("queue.heavy_slots", "int", "Heavy jobs that may run at once (`gnomonkit queue`; 0 = no limit)", 2,
+            group="advanced", option="QUEUE_HEAVY_SLOTS"),
+    Setting("queue.estimates", "list", "Usual memory of each job kind for `gnomonkit queue --kind` (kind=GB)",
+            ["test=4", "build=6", "emulator=6", "drive=4", "agent=1", "light=0.5"], group="advanced"),
+    Setting("queue.default_gb", "number", "Estimate in GB for a queued job with no --est and no known kind", 2,
+            group="advanced"),
+    Setting("queue.poll_seconds", "int", "Seconds between a waiting job's looks at the queue", 15,
+            group="advanced", option="QUEUE_POLL_SECONDS"),
+    Setting("queue.settle_seconds", "int", "Seconds a just-started job's estimate stays reserved (it has not "
+            "allocated yet)", 120, group="advanced"),
+    Setting("queue.alone_after_minutes", "int", "Minutes after which the first job in an otherwise idle queue "
+            "starts at the floor, its estimate aside", 10, group="advanced"),
+    Setting("queue.max_wait_minutes", "int", "Minutes after which a waiting job ranks with the top tier, so "
+            "every project's jobs work through (0 = never)", 30, group="advanced"),
+    Setting("queue.lease_minutes", "int", "Minutes a turn taken with `queue acquire` and no --pid is held", 120,
+            group="advanced"),
+    Setting("queue.log_keep", "int", "Finished jobs the queue log keeps (`queue/log.jsonl`), for history and "
+            "dashboards", 2000, group="advanced"),
+    Setting("queue.plan_ceiling_pct", "number", "Plan limit window percent at which new agent work (--usage) "
+            "waits (0 = off)", 90, group="advanced", option="QUEUE_PLAN_CEILING_PCT"),
+    Setting("queue.stopped_running", "choice", "A running job of a session stop enforcement stopped: let it "
+            "finish, or cancel it (its waiting jobs are always cancelled)", "finish", ("finish", "cancel"),
+            group="advanced"),
+    Setting("queue.hidden_desktop", "choice", "Which queued jobs run on the agents' hidden desktop (Windows), where "
+            "their windows never reach the user's screen: all, window (only jobs that show one) or off", "all",
+            ("all", "window", "off"), group="advanced"),
+    Setting("plan_session.projects", "list", "Project folders a planning session covers (`gnomonkit plan-session`; "
+            "none: the usage shares' folders)", [], group="advanced"),
+    Setting("plan_session.paused_mode", "choice", "Paused projects in a planning session: last, with one question, "
+            "or left out", "last", ("last", "omit"), group="advanced"),
+    Setting("plan_session.max_questions", "int", "Questions per project in a planning session (2 to 5)", 5,
+            group="advanced"),
+    Setting("plan_session.followups", "int", "Follow-up questions the meeting page may ask after an answer "
+            "(0 to 2; 0 = off)", 1, group="advanced"),
+    Setting("plan_session.voice", "choice", "Voice the meeting page reads questions in", "buttery",
+            ("buttery", "airy", "glassy", "rounded"), group="advanced"),
+    Setting("plan_session.speak", "bool", "The meeting page reads each question aloud where it can", True,
+            group="advanced"),
+    Setting("plan_session.since_days", "int", "Days of shipped work the first planning session looks back over",
+            14, group="advanced"),
+    Setting("plan_session.speakers", "list", "Your name as meeting transcripts write it (`plan-session outcome "
+            "--transcript`)", [], group="advanced"),
+    Setting("journal.planning_every_hours", "int", "Hours between a project's planning passes (the tick asks its "
+            "primary to plan when one is due; 0 = off)", 24, group="advanced"),
+    Setting("orch.check_hours", "int", "Hours until a new orchestrator work-log line is due a check when it is "
+            "added without --check (the tick lists lines past their check)", 24, group="advanced"),
+    Setting("journal.silent_hours", "int", "Hours a session may work in a day with nothing written to the journal "
+            "before the tick reports it", 3, group="advanced"),
+    Setting("browser.plugins", "list", "Browser automation plugins (name@marketplace) a session enables for its "
+            "project when a task needs a browser", ["playwright@claude-plugins-official"], group="advanced"),
+    Setting("notices.whats_new", "choice", "What is new after an update, told once at the next session start: all, "
+            "attention (only behaviour changes, new refusals, steps you must take, and new settings to choose) "
+            "or off", "all", ("all", "attention", "off"), group="advanced"),
+    Setting("notices.tool_notes_max", "int", "Most rule notes the hooks add to tool calls in one session (skill "
+            "rules, lessons that name a file; each shown once); refusals and guard notes are never capped "
+            "(0 = no cap)", 12, group="advanced"),
     Setting("work.stale_hours", "int", "Hours with no comment before a claimed work item shows as stale", 24,
             group="advanced"),
+    Setting("blocks.interlock", "choice", "Destructive-command interlock: keep (block until the target is listed), "
+            "warn (tell Claude, don't block) or off (a terminal sets it: `gnomonkit blocks setup`)", "keep",
+            ("keep", "warn", "off"), group="advanced"),
+    Setting("blocks.game_mode", "choice", "Game-mode window guard: keep (refuse a window-showing command started "
+            "outside the queue during play), warn or off (a terminal sets it)", "keep", ("keep", "warn", "off"),
+            group="advanced"),
+    Setting("blocks.heredoc", "choice", "Heredoc guard: keep, warn or off (a terminal sets it)", "keep",
+            ("keep", "warn", "off"), group="advanced"),
+    Setting("blocks.history_check", "choice", "History check on questions to you: keep (hold a question your "
+            "history answers), warn (pass the match on, don't hold) or off (a terminal sets it)", "keep",
+            ("keep", "warn", "off"), group="advanced"),
+    Setting("blocks.reply_check", "choice", "Reply check: keep or off (a terminal sets it)", "keep",
+            ("keep", "off"), group="advanced"),
+    Setting("blocks.turn_end_nudge", "choice", "Dispatch turn-end nudge: keep or off (a terminal sets it; the older "
+            "dispatch.turn_end_nudge = false still turns it off)", "keep", ("keep", "off"), group="advanced"),
+    Setting("blocks.worktree_guard", "choice", "EnterWorktree guard in dispatched sessions: keep or off (a "
+            "terminal sets it)", "keep", ("keep", "off"), group="advanced"),
+    Setting("blocks.retired_forward", "choice", "Forward what is typed into a retired primary to its successor: "
+            "keep or off (a terminal sets it)", "keep", ("keep", "off"), group="advanced"),
     Setting("work.approval_watch", "choice", "Approvals and deferrals in chat become work items (on: a reminder "
             "per prompt and one check before a turn that deferred something ends; remind: the reminder only)",
             "on", ("on", "remind", "off"), group="advanced"),
@@ -599,6 +873,17 @@ SCHEMA = (
             [], group="advanced"),
     Setting("work.deferral_phrases", "list", "Your own phrases that defer something (added to the built-in ones)",
             [], group="advanced"),
+    Setting("agent_jobs.folder", "path", "Folder of job definitions `gnomonkit agent-jobs` runs as Managed Agents "
+            "sessions (empty: none)", None, group="advanced", option="AGENT_JOBS_DIR"),
+    Setting("search.provider", "choice", "Web search provider for the web_search tool (off: the tool reports off)",
+            "seltz", ("seltz", "off"), group="advanced", option="SEARCH_PROVIDER"),
+    Setting("search.key_source", "text", "Where web_search reads its provider key: op://<vault>/<item>/<field>, "
+            "env:<VARIABLE> or file:<path> (unset: search is off)", None, group="advanced",
+            option="SEARCH_KEY_SOURCE", max_len=300),
+    Setting("search.order", "choice", "Which web search sessions are told to use first: the built-in one (web_search is an optional second source) or web_search", "builtin-first",
+            ("builtin-first", "web-search-first"), group="advanced"),
+    Setting("search.max_results", "int", "Results a web_search call returns when it names no number (at most 10)",
+            5, group="advanced"),
     # Recorded by setup, not asked as a question.
     Setting("acknowledged.disclaimer", "choice", "Disclaimer acknowledged (version)", None, (DISCLAIMER_VERSION,),
             group="record"),
@@ -643,9 +928,11 @@ def coerce(s: Setting, raw: str, choices=None):
         t = raw.lower().replace("_", "").replace(",", "")
         mult = 1000 if t.endswith("k") else 1
         t = t[:-1] if mult > 1 else t
-        if not t.isdigit():
-            raise ValueError("%s must be a whole number, 0 or more (for example 250000 or 250k)" % s.key)
-        return int(t) * mult
+        neg = t.startswith("-") and s.minimum < 0
+        digits = t[1:] if neg else t
+        if not digits.isdigit() or (-int(digits) * mult if neg else 0) < s.minimum:
+            raise ValueError("%s must be a whole number, %d or more (for example 250000 or 250k)" % (s.key, s.minimum))
+        return (-1 if neg else 1) * int(digits) * mult
     if kind == "number":
         t = raw.lstrip("$").replace(",", "")
         try:
@@ -693,18 +980,20 @@ def check_value(s: Setting, v) -> str | None:
             return None if isinstance(v, str) and v else "%s must be a shell name" % s.key
         return None if v in s.choices else "%s must be one of: %s" % (s.key, _choices_text(s))
     if kind == "int":
-        ok = isinstance(v, int) and not isinstance(v, bool) and v >= 0
-        return None if ok else "%s must be a whole number, 0 or more" % s.key
+        ok = isinstance(v, int) and not isinstance(v, bool) and v >= s.minimum
+        return None if ok else "%s must be a whole number, %d or more" % (s.key, s.minimum)
     if kind == "number":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
         return None if ok else "%s must be a number, 0 or more" % s.key
     if kind == "bool":
         return None if isinstance(v, bool) else "%s must be true or false" % s.key
     if kind == "list":
+        if s.key in LIST_OR_TEXT and isinstance(v, str):
+            v = [x.strip() for x in v.split(",") if x.strip()]
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             return "%s must be a list of text items" % s.key
-        if len(v) > 20 or any(len(x) > s.max_len or _CONTROL.search(x) for x in v):
-            return "%s: at most 20 items, each one line of up to %d characters" % (s.key, s.max_len)
+        if len(v) > s.max_items or any(len(x) > s.max_len or _CONTROL.search(x) for x in v):
+            return "%s: at most %d items, each one line of up to %d characters" % (s.key, s.max_items, s.max_len)
         return None
     if not isinstance(v, str):
         return "%s must be text" % s.key
@@ -722,8 +1011,12 @@ def check_value(s: Setting, v) -> str | None:
             return "%s can't be a drive or file-system root" % s.key
         if normalise_path(r) == normalise_path(os.path.expanduser("~")):
             return "%s can't be the home folder itself" % s.key
+    if s.key in MODEL_KEYS and v == "":
+        return None                      # "" is the default: the user's own model (dispatch reads it the same way)
     if kind == "text" and not v.strip():
         return "%s can't be empty" % s.key
+    if s.key in MODEL_KEYS and not _MODEL_NAME.match(v.strip().lower()):
+        return "%s must be a model alias or id (letters, digits, dots, dashes, brackets)" % s.key
     return None
 
 
@@ -1104,6 +1397,13 @@ def is_terminal(stdin=None, stdout=None) -> bool:
     return not _CHECK_CONSOLE or (_is_console(stdin) and _is_console(stdout))
 
 
+# The route every refusal of an owner-only change names: the board where it has a form, else the owner step the
+# agent files (so it never pastes a command at the user).
+OWNER_ROUTE = ("The owner makes the change on the board (Switches, on the phone); an agent files the step with "
+               "session-dispatch's `dispatch.py needs-owner --title \"...\" --command \"<the exact command>\"` "
+               "rather than pasting a command at the user.")
+
+
 def require_tty(confirm_word: str, prompt: str | None = None, stdin=None, stdout=None) -> None:
     """Go on only when stdin and stdout are both a terminal and the person types `confirm_word`.
     Otherwise raise CommandError (exit 2) and change nothing. For permission changes (orchestration
@@ -1111,14 +1411,93 @@ def require_tty(confirm_word: str, prompt: str | None = None, stdin=None, stdout
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
     if not is_terminal(stdin, stdout):
-        raise CommandError("refused: this changes a permission, so it runs only in a terminal where you type the "
-                           "answer yourself (stdin and stdout must both be a terminal; an agent's shell is not). "
-                           "Nothing was changed.")
+        raise CommandError("refused: this changes a permission, so only a person who types the answer themselves "
+                           "may make the change (stdin and stdout must both be a terminal; an agent's shell is "
+                           "not). Nothing was changed. " + OWNER_ROUTE)
     stdout.write(prompt if prompt is not None else "Type %s to confirm: " % confirm_word)
     stdout.flush()
     answer = stdin.readline()
     if answer.strip() != confirm_word:
         raise CommandError("not confirmed (the word was %s); nothing was changed." % confirm_word)
+
+
+# ---- an Administrator shell (Windows) ------------------------------------------------------------
+def is_elevated() -> bool:
+    """Windows: whether this process holds an elevated (Administrator) token. Elsewhere, and on any
+    failure to tell, False."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def refuse_elevated(what: str) -> None:
+    """Raise CommandError when running elevated on Windows. Files written from an Administrator terminal
+    are owned by the Administrators group, so the user's normal sessions can't read them."""
+    if is_elevated():
+        raise CommandError("refused: %s is running from an Administrator terminal. What it writes would be "
+                           "owned by Administrators, and your normal sessions could not read it. Run it again "
+                           "from a normal (not elevated) terminal; nothing was changed." % what)
+
+
+# What the elevated helper runs: the real command, with its output written to a file the caller reads back.
+# An elevated process started through UAC can't hand its output to its non-elevated parent any other way.
+_ELEVATED_RUNNER = ("import subprocess,sys;"
+                    "r=subprocess.run(sys.argv[2:],capture_output=True,text=True,errors='replace');"
+                    "open(sys.argv[1],'w',encoding='utf-8').write((r.stdout or '')+(r.stderr or ''));"
+                    "sys.exit(r.returncode)")
+
+
+def elevated_launch(args: list, out_file: str, verb: str = "RunAs") -> list:
+    """The powershell command that runs `args` with administrator rights through one UAC prompt, writing its
+    output to `out_file`. The arguments go to Start-Process as ONE string quoted by Windows' own rules
+    (subprocess.list2cmdline). Windows PowerShell 5.1 joins an -ArgumentList array with bare spaces, so an
+    array splits any argument that holds a space ('Gnomonkit RAM watch' arrived as three words).
+    `verb` is for tests: an empty verb starts the same command without elevation."""
+    import subprocess
+    py = sys.executable
+    if py.lower().endswith("pythonw.exe"):
+        py = py[:-len("pythonw.exe")] + "python.exe"
+    line = subprocess.list2cmdline(["-I", "-c", _ELEVATED_RUNNER, out_file, *args])
+    ps = ("$p = Start-Process -FilePath '%s' -ArgumentList '%s'%s -WindowStyle Hidden -Wait -PassThru; "
+          "exit $p.ExitCode" % (py.replace("'", "''"), line.replace("'", "''"),
+                                (" -Verb " + verb) if verb else ""))
+    return ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps]
+
+
+def run_elevated(args: list, run=None) -> tuple:
+    """(exit code, output) of `args` run with administrator rights: directly when this process is elevated,
+    else through one UAC prompt. A declined prompt gives a non-zero code and output saying so."""
+    import subprocess
+    import tempfile
+    why = scheduler_refusal() if run is None else ""
+    if why:
+        return 1, "nothing was changed: " + why
+    run = run or subprocess.run
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if is_elevated():
+        r = run(list(args), capture_output=True, text=True, errors="replace", creationflags=flags)
+        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+    fd, out = tempfile.mkstemp(prefix="gk-elevated-", suffix=".txt")
+    os.close(fd)
+    os.remove(out)                     # the elevated helper writes it; still absent afterwards = it never ran
+    try:
+        rc = run(elevated_launch(args, out), creationflags=flags).returncode
+        try:
+            with open(out, encoding="utf-8", errors="replace") as fh:
+                text = fh.read().strip()
+        except OSError:
+            text = "the administrator prompt was declined, or the elevated command did not start"
+            rc = rc or 1
+        return rc, text
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
 
 
 # ---- subcommand discovery ----------------------------------------------------------------------

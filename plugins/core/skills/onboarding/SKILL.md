@@ -1,9 +1,9 @@
 ---
 name: onboarding
-description: Activates on a FIRST-RUN SETUP notice, on 'Gnomonkit setup' or 'change my preferences', or before hand-editing a personal.toml profile or onboarding.json.
+description: Activates on a FIRST-RUN SETUP, SETUP NOT FINISHED or WHAT IS NEW notice, on 'Gnomonkit setup' or 'change my preferences', or before hand-editing a personal.toml profile or onboarding.json.
 ---
 
-> Full trigger text: Activates when the session-start block carries a FIRST-RUN SETUP notice and the user agrees to the setup, when the user asks for "Gnomonkit setup", "set up Gnomonkit", "re-run setup", "change my preferences", "what can I set" or "what does Gnomonkit know about me", and when the user wants one profile value changed ("always use prose", "shorter replies", "turn lessons off"), and before writing or editing a personal.toml profile or Gnomonkit's onboarding.json by hand.
+> Full trigger text: Activates when the session-start block carries a FIRST-RUN SETUP notice and the user agrees to the setup, when it carries SETUP NOT FINISHED (offer to carry on) or a WHAT IS NEW notice with settings to ask about, when the user asks for "Gnomonkit setup", "set up Gnomonkit", "re-run setup", "change my preferences", "what can I set" or "what does Gnomonkit know about me", and when the user wants one profile value changed ("always use prose", "shorter replies", "turn lessons off"), and before writing or editing a personal.toml profile or Gnomonkit's onboarding.json by hand.
 
 # First-run setup, and changing it later
 
@@ -32,7 +32,10 @@ installed the launcher, plain `gnomonkit <command>` works as well. Use
 | `profile set key=value [key=value ...]` | Validates all of them, then saves them together |
 | `profile unset key [key ...]` | Back to the default |
 | `setup done` / `setup skipped` | Records that setup ran or was declined, so it isn't offered again |
-| `setup status` | Setup state, profile path, disclaimer, launcher, security settings |
+| `setup progress <step>` | Records the step just finished (disclaimer, defaults, memory, advanced, launcher), so an interrupted setup resumes after it |
+| `setup status` | Setup state (and where an interrupted setup stopped), profile path, disclaimer, launcher, security settings |
+| `setup coverage` | Every setting and where this setup covers it |
+| `whats-new` | The release notes of the installed version (`--all`, `--since <version>`, `--attention`) |
 | `install-launcher` | Writes `gnomonkit` and `gnomonkit.cmd` to `~/.gnomonkit/bin` and prints the PATH line |
 
 Quote any value that holds spaces: `safety.always_confirm="deleting data,publishing anything"`.
@@ -45,7 +48,29 @@ user asked first, then offer the setup in a sentence or two. If they decline,
 run `setup skipped` and drop it. If they say "later", do nothing: the offer is
 made again at the next session start, at most twice in all.
 
-When they agree, go through these steps in order, one message each.
+When they agree, go through these steps in order, one message each. **After each
+step, run `setup progress <step>`** (the step's name is in its heading:
+disclaimer, defaults, memory, advanced, launcher). Answers are saved as they are
+given, so a setup that stops part way (the session ends, the user leaves) loses
+nothing: the next session start says "SETUP NOT FINISHED" with the last step
+done, and you offer to carry on from the step after it, with the saved values as
+the defaults.
+
+**Where it differs by platform and client.** Every step works the same in the
+terminal, the IDE extensions, the desktop app and on the phone through Remote
+Control; only these differ, and you say so when you reach them:
+
+- *Windows* runs hooks in Git Bash (Git for Windows must be installed); the
+  shell question offers PowerShell, bash and cmd; the advanced set includes
+  `queue.hidden_desktop` (where queued jobs' windows run). *macOS and Linux*
+  use `python3`; the shell question offers zsh, bash, fish and PowerShell.
+- *IDE extensions and the desktop app* have no `/plugin` or `/reload-plugins`:
+  plugin options are set with `claude plugin configure` in a terminal, and a
+  tab is closed and reopened to load an update.
+- *The phone* (Remote Control) cannot open a terminal: the steps that must be
+  typed in one (the security settings, the launcher's PATH line) are filed as
+  owner steps with the exact command instead of being run, and `working.remote`
+  is the question that matters most.
 
 ### 1. The disclaimer
 
@@ -119,9 +144,36 @@ sessions from (ask which), and show them the printed checklist as it is: one
 block per project with the exact `grants add` and trust commands. **Never run
 the grant or trust commands yourself**, not even when asked: they are
 permissions, and the grants guard refuses them outside a terminal anyway.
+Tell them once that the folder permissions monitor (`gnomonkit trust monitor`,
+read-only) then keeps every project a session cannot start in on the board and
+in the orchestrator's poll, daily while work waits behind it, and that a folder
+they leave untrusted on purpose (a third-party checkout, an SDK) can be marked
+once with `gnomonkit trust ignore <folder>` (theirs to run).
+Tell them once, too, that the Claude sign-in has a hard end date and that the
+orchestrator's poll warns them daily from a week before it (`gnomonkit login
+status` shows it; `dispatch.login_warn_days` and `dispatch.login_urgent_days`
+set the lead times), and that signing in is theirs: `/login` in any session.
 On no, `working.remote=no` goes in the `profile set` call like any other
 answer, and nothing else changes. Later, "I'm on the phone more now" is
 `setup remote on` again; "turn Remote Control off" is `setup remote off`.
+
+**Explain the orchestration grants check once, in plain words.** Gnomonkit (not
+Claude Code) checks whether a session in one project may start, hand off to,
+message or stop a session in another. When a projects root is set, Gnomonkit's
+default lets sessions act anywhere under that root, and every allow says it came
+from that default. Ask: "Approve that default, or choose something stricter
+(only listed projects, or none)?" You never change the grants file yourself. Tell
+them to run `gnomonkit setup security` in their own terminal: it asks the same
+question, and "none" writes an empty file that refuses everything.
+
+**List every check Gnomonkit adds, once.** Run `gnomonkit blocks` and show the
+user the list as printed (each check in plain words: what it stops, why, and how
+it is switched off). Say that Gnomonkit, not Claude Code, makes these refusals,
+that the ones guarding permissions have no switch, and that for the rest they
+choose keep, loosen (it warns instead of blocking) or off by running
+`gnomonkit blocks setup` in their own terminal (`setup security` runs it too).
+Never run `blocks setup` or `profile set blocks.*` yourself: the second refuses
+outside a terminal, and switching a check off is the user's decision.
 
 **Offer agent view to anyone who runs many sessions.** When the interjector
 plugin is installed and `working.remote` was not yes, ask once: "Do you run
@@ -132,10 +184,23 @@ start in the background with Remote Control, pinned in agent view, and the
 session-dispatch skill's `board`, `adopt`, `pin` and `attach` run the rest.
 On no, leave it unset: VS Code tabs stay the default and nothing changes.
 
+**Ask for the plan once, at the end of this step.** "Which Claude plan are you
+on, and on what day of the month are you billed? (Say skip if you'd rather
+not.)" Claude Code usually reports the plan itself (the daily refresh reads
+it), but no command tells a script the bill date, so this is the only way
+Gnomonkit learns it. Save the answer with
+`gnomonkit plan set --name <plan> --bill-day <1-31>`; the price comes from the
+plan table for a known tier and `--price` sets it when theirs differs (an
+annual price, say). Any API credit the plan includes is unknown until they
+give it with `--credit <USD>` (0 for none). On "skip" save nothing:
+both stay "unknown", which every reader handles, and `gnomonkit plan status`
+shows it. Never guess a plan or a date.
+
 `machine.shell` and `machine.kind` go to the machine profile (one person can
-have a personal and a work machine), and `plan.label` / `plan.monthly_usd` go
-to the subscription file the effectiveness collector reads; `profile set`
-routes them, so treat them like any other key.
+have a personal and a work machine), and `plan.label`, `plan.monthly_usd`,
+`plan.bill_day` and `plan.api_credit_usd` go to the plan status file (the
+same values `plan set` writes); `profile set` routes them, so treat them like
+any other key.
 
 ### 3. Memory
 
@@ -160,7 +225,9 @@ Run `setup status` and read its `Memory backend:` line.
 ### 4. Advanced, when asked
 
 Same pattern, from the `advanced` group. Ask only what they want to set; never
-guess a corrections repo or a price. A corrections repo must be private.
+guess a corrections repo or a price. A corrections repo must be private. Every
+advanced setting works at its default; `setup coverage` lists every setting
+and where it is covered, for "what can I set" in full.
 
 ### 5. The launcher
 
@@ -181,8 +248,31 @@ Run `setup done`. Then tell them, in one short paragraph:
   asked: say why and give them the command.
 
 If the user stops part way, run `setup skipped` only when they say they don't
-want it; otherwise leave the state alone so the next session start offers it
-again.
+want it; otherwise leave the state alone (the last `setup progress` stays) so
+the next session start offers to carry on.
+
+## When something is wrong
+
+- **`profile set` refuses because the profile can't be read** (a hand edit
+  broke it): show the user the problem it prints and the path. Don't rewrite or
+  delete the file yourself; it keeps their earlier answers. They fix the line,
+  or say so and you move it aside with their go-ahead, then run the step again.
+- **No network:** nothing in setup needs one. Skip only what does (installing
+  MemPalace, which is the user's own step anyway) and carry on.
+- **Python missing:** every hook shows an error saying "Python 3 was not found" and no
+  Gnomonkit hook runs. Tell the user to install Python 3 (python.org, the
+  Microsoft Store, Homebrew or their package manager), make sure `python3` or
+  `python` is on the PATH, and restart Claude Code; setup starts after that.
+
+## After an update
+
+The first session start after a plugin update shows the user a short notice of
+what is new (once per user per version, never on a fresh install) and gives you
+questions for any setting the update added that needs their choice. Ask those in
+one numbered message, the same way as step 2, and save them in one `profile set`
+call, only once they have answered. A question left unanswered is asked once
+more at a later session start, and `whats-new` lists it until it is answered.
+`notices.whats_new` (all, attention, off) is how loud that notice is.
 
 ## Later: "change my preferences", "what can I set"
 
@@ -199,7 +289,7 @@ shown as the defaults.
 ## Don't
 
 - Don't write `personal.toml`, `machine.toml`, `onboarding.json` or the
-  subscription file by hand.
+  plan status file by hand.
 - Don't run `setup security`, and don't set anything the user didn't answer.
 - Don't start the setup in a session nobody is watching: dispatched and remote
   sessions never get the notice, and you don't start it there yourself.

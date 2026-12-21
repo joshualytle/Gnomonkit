@@ -49,7 +49,8 @@ def _name(repo: str | None, cwd: str) -> str:
     project is its own canonical name and needs no `gh`."""
     if repo and W.is_ado(repo):
         return W._ado.canonical(repo)
-    data = W.gh_json(["repo", "view"] + ([repo] if repo else []) + ["--json", "nameWithOwner"], cwd=cwd)
+    # A repository's name does not change with the work: the pace keeps the answer for hours.
+    data = W.gh_json(["repo", "view"] + ([repo] if repo else []) + ["--json", "nameWithOwner"], cwd=cwd, cache=True)
     name = data.get("nameWithOwner") if isinstance(data, dict) else None
     if not isinstance(name, str) or "/" not in name:
         raise W.GhError("gh repo view returned no repository", "not-found")

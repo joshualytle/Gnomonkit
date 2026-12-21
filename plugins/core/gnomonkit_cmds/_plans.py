@@ -179,7 +179,8 @@ def load_plan(repo: str, slug: str, now: float | None = None) -> dict:
             st = W.state_of(i)
             e = {"number": i["number"], "title": W.scrub_or_withhold(i.get("title") or "", "title"), "state": st,
                  "url": i.get("url"), "blockers": ip["blockers"], "touches": ip["touches"], "closedAt": i.get("closedAt"),
-                 "stale": False, "claimed_by": None}
+                 "stale": False, "claimed_by": None,
+                 "urgent": "urgent" in {n.lower() for n in W.label_names(i)}}
             if st == "active":
                 try:
                     full = W.view_issue(repo, i["number"])

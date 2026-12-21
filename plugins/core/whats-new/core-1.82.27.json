@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.27"
+   },
+   "date": "2026-12-15",
+   "note": "The grants guard refuses more ways of reading the board token: a search whose option hides the file as its pattern, a search by another tool name or inside a loop, a folder reached through the last cd, and the token's short name.",
+   "attention": "new-refusal"
+  }
+ ]
+}

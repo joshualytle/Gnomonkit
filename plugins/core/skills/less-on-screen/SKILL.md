@@ -1,6 +1,6 @@
 ---
 name: less-on-screen
-description: Activates when adding or changing a list, group, header, section or page a person reads: group means fold, match existing surfaces, show only what needs a decision.
+description: "Activates when adding or changing a list, group, header, section or page a person reads: group means fold, match existing surfaces, show only what needs a decision."
 ---
 
 # Less on screen

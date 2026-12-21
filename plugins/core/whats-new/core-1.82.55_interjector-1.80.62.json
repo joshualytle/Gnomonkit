@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.55",
+    "interjector": "1.80.62"
+   },
+   "date": "2026-12-19",
+   "note": "The close-out pass now hands each branch nobody finished to its project's session once, shows branch counts per project on the board with a settable limit, never deletes a branch another branch or a stash depends on, and runs no git command inside a worktree."
+  }
+ ]
+}

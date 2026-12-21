@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.48",
+    "interjector": "1.80.53"
+   },
+   "date": "2026-12-19",
+   "note": "The orchestrator is no longer woken for routine findings: a detached watcher runs its checks from a timer and sends it one message only when something needs a decision, and the poll, if still run in a session, wakes only for decision classes.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

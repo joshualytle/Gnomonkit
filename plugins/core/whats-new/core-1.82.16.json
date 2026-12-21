@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.16"
+   },
+   "date": "2026-12-13",
+   "note": "No user-visible change; core's skills and comments now use neutral wording."
+  }
+ ]
+}

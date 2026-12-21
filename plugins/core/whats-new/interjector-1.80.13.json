@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.13"
+   },
+   "date": "2026-12-08",
+   "note": "A dispatched sub is now told how to satisfy the editor's \"call EnterWorktree first\" message without leaving its project's session list."
+  }
+ ]
+}

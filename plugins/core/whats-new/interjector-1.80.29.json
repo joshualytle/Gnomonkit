@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.29"
+   },
+   "date": "2026-12-14",
+   "note": "Revive tries a failed read of the session list again after a restart, and the watcher keeps trying until it has checked."
+  }
+ ]
+}

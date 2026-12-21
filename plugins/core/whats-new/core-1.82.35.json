@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.35"
+   },
+   "date": "2026-12-18",
+   "note": "The CI-runner guard now refuses padded or oversized input, such as a shell command over 32 KB while a CI check is on, instead of timing out on it and letting the call through.",
+   "attention": "new-refusal"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.60",
+    "interjector": "1.80.67"
+   },
+   "date": "2026-12-20",
+   "note": "On Windows, a lock file still being deleted no longer makes the decisions list, the answer queue, the plan meter or the agent-jobs run fail; they wait for it as for any busy lock."
+  }
+ ]
+}

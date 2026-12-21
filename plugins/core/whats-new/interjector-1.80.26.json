@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.26"
+   },
+   "date": "2026-12-13",
+   "note": "The close-out pass, sweep, close and merge leave a running session's work alone: a worktree with a queue job in it, a live session's folder or branch, a branch with an open pull request, and a remote branch that moved or is already gone are kept with the reason, never reported as a failed step."
+  }
+ ]
+}

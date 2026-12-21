@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.45"
+   },
+   "date": "2026-12-19",
+   "note": "wait-ci and pr-status judge each check by its newest run on the head commit, so an older cancelled run no longer reads as a failure, and a check whose newest run was cancelled is reported as cancelled."
+  }
+ ]
+}

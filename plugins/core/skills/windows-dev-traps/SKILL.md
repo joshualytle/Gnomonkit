@@ -3,7 +3,7 @@ name: windows-dev-traps
 description: Activates when developing on Windows, writing a scheduled task, parsing piped input, or when something fails only on Windows or only on Linux CI.
 ---
 
-> Full trigger text: Cross-project Windows development traps that look like application bugs. Activates when developing on Windows, writing a scheduled task, parsing piped input, comparing file permissions, committing a long message from PowerShell, or handling timezones. Also when something works on Linux/macOS and fails only on Windows, when a test passes on a Windows dev box and fails only on the Linux CI runner, when an app starts child processes (an encoder, FFmpeg, a converter) that must stop when it closes or crashes, when a PowerShell script redirects a native command's stderr, loops over parsed JSON, or names backup copies after their paths.
+> Full trigger text: Cross-project Windows development traps that look like application bugs. Activates when developing on Windows, writing a scheduled task, parsing piped input, comparing file permissions, committing a long message from PowerShell, or handling timezones. Also when something works on Linux/macOS and fails only on Windows, when a test passes on a Windows dev box and fails only on the Linux CI runner, when an app starts child processes (an encoder, FFmpeg, a converter) that must stop when it closes or crashes, when a PowerShell script redirects a native command's stderr, loops over parsed JSON, names backup copies after their paths, or keeps Windows Update switched off and finds its services or tasks back on.
 
 # Windows development traps
 
@@ -263,3 +263,36 @@ name.
 **Use short numbered names** (`0001.json`, `0002.json`) **and record the
 original path in a manifest** beside them. The manifest is also what a
 restore reads, so it is not extra work.
+
+## A disabled update service keeps coming back from the Store
+
+This applies only to a machine that deliberately keeps Windows Update off.
+A guard that keeps it off (services disabled, the update orchestrator's
+tasks disabled, a re-enforcer putting them back) finds the orchestrator
+service running and its scan tasks enabled again every few hours, although
+the service's start type never changed. Nothing in the System log says who
+did it, and the Task Scheduler log is off by default.
+
+A common starter is the Microsoft Store install service: its own scan
+tasks (`InstallService\ScanForUpdates`, `ScanForUpdatesAsUser`) and the
+Store app's daily check can scan for app updates through the update
+orchestrator ("USO store provider is enabled" in the Store's log), and the
+orchestrator can re-enable its own scan tasks when it runs.
+Other updaters can start it too, so check before assuming. The Store's
+operational log (`Microsoft-Windows-Store/Operational`) records each start
+of the install service with the process that started it, and it is
+normally readable without admin rights: line those times up with the
+re-enforcer's put-back times before switching on any extra logging.
+
+**Turn the source off, not only the symptom:** in the same re-enforcer,
+disable the install service's scan, retry and wake tasks (`ScanForUpdates`,
+`ScanForUpdatesAsUser`, `SmartRetry`, `WakeUpAndContinueUpdates`,
+`WakeUpAndScanForUpdates`; leave `RestoreDevice` alone) and set Store
+automatic app updates off, both as the `WindowsStore` policy and as the
+Store's own `AutoDownload` setting. Before the first change, record each
+setting's previous value (including "not set") and which tasks it switched
+off, in a file written whole (a temporary file, then a move), so the way
+back restores exactly that and names anything it could not restore. The
+cost: Store apps then update only when someone opens the Store and asks,
+so they stay unpatched until then. The re-enforcer's own log is the proof
+afterwards: its put-backs should stop.

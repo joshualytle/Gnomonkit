@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.61"
+   },
+   "date": "2026-12-19",
+   "note": "A dispatch watcher pass now always finishes inside its timer slot, even when a check, the message, the owner queue or a digest write hangs, and `dispatch.py watch --status` shows when a pass last completed, what it messaged and what has waited too long."
+  }
+ ]
+}

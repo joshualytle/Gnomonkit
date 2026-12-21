@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.74.1"
+   },
+   "date": "2026-12-05",
+   "note": "After an update, the notice lists every item that needs your attention, stays short, and leaves out changes that only apply to another operating system."
+  }
+ ]
+}

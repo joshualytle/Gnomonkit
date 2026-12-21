@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.15"
+   },
+   "date": "2026-12-12",
+   "note": "A release that publishes an existing file for the first time is no longer refused as having an unexplained change."
+  }
+ ]
+}

@@ -233,12 +233,113 @@ def _words(text: str) -> set:
     return {w for w in re.findall(r"[a-z0-9][a-z0-9_-]{3,}", (text or "").lower()) if w not in _COMMON}
 
 
-def relevant(question: str, found: str) -> bool:
+def relevant(question: str, found: str, task: str = "") -> bool:
     """Whether a search result is about the question, not only the turn's task. The search query is
     the task and the question together, so a result can match on the task's words alone: a past snippet
     about the same project that settles nothing. Backends rank differently and some print no score, so
     this reads the text: the result must hold at least one of the question's own distinctive words.
     (Not more: an answer rarely repeats its question.) A vague question ("What should it be called?")
-    names no subject of its own, so the task's words are the point and it is not judged."""
+    names too little of its own, so the task's words join it and the result must share two of them (or
+    the one there is); a question and task with no distinctive word at all match nothing."""
     q = _words(question)
-    return len(q) < 2 or bool(q & _words(found))
+    if len(q) >= 2:
+        return bool(q & _words(found))
+    terms = q | _words(task)
+    if not terms:
+        return False
+    return len(terms & _words(found)) >= min(2, len(terms))
+
+
+# A passage offered as the likely answer must be whole: at least this many words, no line of it cut off at
+# either end by the source ("..." or an ellipsis), its last line ending a sentence, and not cut by the output
+# limit. A cut-off fragment settles nothing and only costs a held turn.
+MIN_PASSAGE_WORDS = 8
+_CUT = ("...", "\u2026")
+_NUMBER = re.compile(r"^\[\d+\][ \t]*")
+
+
+def _results(found: str) -> list:
+    """The search output split into results: numbered ones, else paragraphs."""
+    starts = [m.start() for m in _RESULT_START.finditer(found or "")]
+    if starts:
+        return [found[a:b].strip() for a, b in zip(starts, starts[1:] + [len(found)])]
+    return [p.strip() for p in re.split(r"\n\s*\n", found or "") if p.strip()]
+
+
+_QUOTE = re.compile(r"^[>\s]+")
+# A colon is not here: "the answer is:" announces what follows, it does not end the thought.
+_SENTENCE_END = (".", "!", "?", ")", "]", '"', "'", "`")
+_SENTENCE_STOP = re.compile(r"[.!?][\"')\]`]*(?=\s)")
+_URL_LINE = re.compile(r"^\S+://\S+$")
+_OUTPUT_CUT = "[output cut]"          # core's search ends output it trimmed with this line
+
+
+def _whole_sentences(line: str) -> str:
+    """A snippet line with its snippet markers judged: core's search shows a window of a longer message,
+    marked "... " at the start when the window opens mid-text and " ..." at the end when it closes early.
+    The partial sentence on a marked side is set aside and the rest judged; "" when nothing whole is left."""
+    s = line
+    if s.startswith(_CUT):
+        s = s.lstrip(".\u2026").strip()
+        m = _SENTENCE_STOP.search(s + " ")
+        s = s[m.end():].strip() if m else ""
+    if s.endswith(_CUT):
+        s = s.rstrip(".\u2026").rstrip()
+        ends = list(_SENTENCE_STOP.finditer(s + " "))
+        s = s[:ends[-1].end()].strip() if ends else ""
+    return s
+
+
+def whole_text(passage: str) -> str | None:
+    """The whole passage a result holds, or None when it holds none. A numbered source line ("[1] project ·
+    date · role") is a header when content lines follow it, and is not counted; nor is a line holding only a
+    URL. A snippet's leading or trailing "..." marks a window, not a cut sentence: the whole sentences inside
+    the window are the passage (see _whole_sentences). It must be at least MIN_PASSAGE_WORDS long and its
+    last line must end a sentence."""
+    lines = [ln.strip() for ln in (passage or "").strip().splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return None
+    if _NUMBER.match(lines[0]):
+        rest = [ln for ln in lines[1:] if ln]
+        lines = rest if rest else [_NUMBER.sub("", lines[0]).strip()]
+    if any(ln == _OUTPUT_CUT for ln in lines):
+        return None
+    lines = [_QUOTE.sub("", ln).strip() for ln in lines if not _URL_LINE.match(ln)]
+    lines = [w for w in (_whole_sentences(ln) for ln in lines if ln) if w]
+    if not lines or len(" ".join(lines).split()) < MIN_PASSAGE_WORDS:
+        return None
+    if any(ln.startswith(_CUT) or ln.endswith(_CUT) for ln in lines):
+        return None
+    return "\n".join(lines) if lines[-1].endswith(_SENTENCE_END) else None
+
+
+def complete(passage: str) -> bool:
+    """Whether a result holds a whole passage (whole_text())."""
+    return whole_text(passage) is not None
+
+
+def passages(question: str, found: str, task: str = "", cut_tail: str | None = None) -> str:
+    """The results worth offering for `question`: whole passages (whole_text()) that share its key terms
+    (relevant()), in the source's order; "" when none clears that bar, and then nothing is offered.
+    `cut_tail` is the last result of the raw output when the output limit cut it (see cut_result()): that
+    result is dropped wherever it ended up. Without it, the last result is dropped when `found` itself
+    reached MAX_CHARS."""
+    rs = _results(found)
+    if cut_tail is not None:
+        rs = [r for r in rs if r != cut_tail.strip()]
+    elif rs and len(found or "") >= MAX_CHARS - 1:
+        rs = rs[:-1]
+    # Relevance is judged on the whole passage only: a window's cut-off edge sharing the question's words
+    # does not make the whole sentences beside it an answer.
+    keep = [r for r in rs if (t := whole_text(r)) is not None and relevant(question, t, task)]
+    return "\n".join(keep).strip()
+
+
+def cut_result(raw: str) -> str | None:
+    """The raw search output's last result when the output limit (MAX_CHARS) cut it, else None. Taken
+    before results are filtered, so a cut result is still known after others around it are dropped."""
+    if len(raw or "") < MAX_CHARS - 1:
+        return None
+    rs = _results(raw)
+    return rs[-1] if rs else None

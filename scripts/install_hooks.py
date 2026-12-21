@@ -4,7 +4,8 @@
   python scripts/install_hooks.py
 
 pre-commit  : leakcheck and provenance_check on the staged change, then `gitleaks git --staged` (if installed)
-commit-msg  : leakcheck and provenance_check on the commit message
+commit-msg  : leakcheck and provenance_check on the commit message, and the Origin/Release-Note trailers
+              a commit needs when it touches a published path (scripts/trailer_check.py)
 Both need the private denylist: set GNOMONKIT_DENYLIST to its path first (see docs/LEAK-GATES.md).
 Hooks are plain sh, which git runs on Windows (Git for Windows) as well as macOS/Linux.
 """
@@ -40,6 +41,7 @@ COMMIT_MSG = """#!/bin/sh
 # Installed by scripts/install_hooks.py -- Gnomonkit leak gates (commit message).
 %(py)s scripts/leakcheck.py --stdin commit-message < "$1" || exit 1
 if [ -f scripts/provenance_check.py ]; then %(py)s scripts/provenance_check.py --stdin commit-message < "$1" || exit 1; fi
+if [ -f scripts/trailer_check.py ]; then %(py)s scripts/trailer_check.py --message "$1" || exit 1; fi
 """ % {"py": PY}
 
 os.makedirs(HOOKS, exist_ok=True)

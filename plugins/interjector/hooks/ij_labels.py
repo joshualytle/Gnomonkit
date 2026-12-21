@@ -125,6 +125,8 @@ def linked_worktrees(repo) -> list:
             cur["branch"] = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
         elif line.startswith("prunable"):
             cur["missing"] = True
+        elif line == "locked" or line.startswith("locked "):    # `git worktree prune` leaves a locked record
+            cur["locked"] = line[len("locked"):].strip() or "no reason given"
         elif line.strip() == "bare":
             cur["bare"] = True
         elif not line.strip():

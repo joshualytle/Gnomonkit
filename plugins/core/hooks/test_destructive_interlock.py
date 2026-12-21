@@ -13,6 +13,10 @@ import json
 import os
 import subprocess
 import sys
+# A test's refusals are not real blocks: keep them out of the user's guard-blocks.jsonl, also when this script
+# runs on its own without pytest's conftest (which redirects the log).
+os.environ["GNOMONKIT_BLOCK_LOG"] = "off"
+
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -221,7 +225,29 @@ record(ok, BLOCK, rc, "blocks when a lesson holds characters the console cannot 
 print(f"  {'ok ' if ok else 'XX ':<4s}{'2':<6s}{rc:<5d}"
       f"blocks when a lesson holds characters the console cannot show")
 
-total = len(CASES) + 2
+# A payload that cannot be read (truncated, not JSON, bytes the console's codec cannot decode) is matched as raw
+# text: an irreversible command in it is refused, anything else goes through, and the interlock-ok comment holds.
+_rm = "r" + "m -r" + "f /srv/data"
+_full = json.dumps({"tool_name": "Bash", "tool_input": {"command": _rm}}).encode()
+RAW_CASES = [
+    ("truncated payload naming rm -rf", BLOCK, _full[:-3]),
+    ("plain text naming rm -rf", BLOCK, ("not json " + _rm).encode()),
+    ("undecodable bytes naming rm -rf", BLOCK, b"\xff\xfe" + _full[:-3]),
+    ("a JSON value that is not an object naming rm -rf", BLOCK, json.dumps([_rm]).encode()),
+    ("truncated ordinary payload", ALLOW,
+     json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}).encode()[:-3]),
+    ("undecodable ordinary bytes", ALLOW, b"\xff\xfe ls -la"),
+    ("empty input", ALLOW, b""),
+    ("truncated payload with interlock-ok", ALLOW, _full[:-3] + b" # interlock-ok: listed it"),
+]
+for name, want, data in RAW_CASES:
+    p = subprocess.run([sys.executable, HOOK], input=data, capture_output=True, env=NO_MEMORY, timeout=120)
+    ok = p.returncode == want
+    fails += 0 if ok else 1
+    record(ok, want, p.returncode, name, p.stderr.decode("utf-8", "replace"))
+    print(f"  {'ok ' if ok else 'XX ':<4s}{want:<6d}{p.returncode:<5d}{name}")
+
+total = len(CASES) + 2 + len(RAW_CASES)
 for line in FAILED:
     print(line)
 print(f"\n  {total - fails}/{total}")

@@ -19,10 +19,11 @@ def test_full_round_without_yes_stops_before_launching(tmp_path, capsys):
     assert "runs" in out and "estimate" in out and "--yes" in out
 
 
-def test_out_inside_a_repo_is_refused_before_anything_is_written():
+def test_out_inside_a_repo_is_refused_before_anything_is_written(tmp_path):
     """Review #3: build_arms used to copy skills next to --out before the path check ran."""
     from pathlib import Path
-    inside = Path(__file__).resolve().parent / "zz-out-check" / "round"
+    (tmp_path / ".git").mkdir()                 # a work tree of its own: the export is not a git checkout
+    inside = tmp_path / "zz-out-check" / "round"
     rc = main(["run", "--mode", "full", "--out", str(inside), "--allow-host"], launcher=lambda *a, **k: 0)
     assert rc == 2 and not inside.parent.exists()
 

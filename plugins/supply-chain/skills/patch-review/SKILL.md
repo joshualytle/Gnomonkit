@@ -30,7 +30,8 @@ requirements*.txt, Cargo.lock, pubspec.lock. Manifests (package.json, pyproject.
 pubspec.yaml) give a range, so the range's floor is reviewed and the report says so. Registries:
 npm, PyPI, crates.io, pub.dev. Go modules are listed as skipped.
 
-Exit code: 0 nothing flagged, 1 flagged, 2 nothing could be reviewed. The new-committer check runs
+Exit code: 0 nothing flagged, 1 flagged, 2 nothing flagged but at least one package could not be
+reviewed. The new-committer check runs
 for the first five bumps (direct dependencies first) through the GitHub API; set `GITHUB_TOKEN`
 (for example `GITHUB_TOKEN=$(gh auth token)`) for more than a couple of releases an hour.
 
@@ -39,7 +40,8 @@ for the first five bumps (direct dependencies first) through the GitHub API; set
 1. **Flags decide.** Each flag names the rule, the file and line, and a scrubbed excerpt. A HIGH
    flag (install script added, decode-then-exec, exfiltration endpoint, credential store read,
    digest mismatch, a newcomer's change that ships as install code, a binary or an obfuscated blob)
-   stops the bump until a person has read that hunk. Open it with `release-review --diff-out` or
+   means the bump waits until a person has read that hunk. The tool only exits 1; nothing else in
+   Gnomonkit holds the merge, so the wait is yours to keep. Open it with `release-review --diff-out` or
    `--extract` (see the release-review skill).
 2. **Kinds describe.** "Network calls" in an HTTP client is its job. Weigh the kinds against what
    the package is for; they are not flags.

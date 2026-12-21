@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from timing_bounds import bound  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "core" / "skills" / "automate-repeats" / "detect_repeats.py"
@@ -203,7 +204,7 @@ def test_scans_of_long_synthetic_text_are_linear():
     for name, (f, s) in cases.items():
         t0 = time.perf_counter()
         f(s)
-        assert time.perf_counter() - t0 < 1.5, name
+        assert time.perf_counter() - t0 < bound(1.5), name
 
 
 def test_inputs_are_capped():

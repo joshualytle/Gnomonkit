@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.74.0",
+    "interjector": "1.74.0",
+    "supply-chain": "1.0.8"
+   },
+   "date": "2026-12-05",
+   "note": "After an update, the next session start now tells you once what is new, needs-your-attention items first, and asks about any new setting that needs your choice; an interrupted setup resumes where it stopped."
+  }
+ ]
+}

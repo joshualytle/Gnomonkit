@@ -15,7 +15,7 @@ import pytest
 
 import sc_fixtures as fx
 
-from supply_chain import archive, history, llm, netfetch, patch, review, text
+from supply_chain import archive, history, llm, netfetch, patch, registry, review, text
 
 CLEAN_OLD = {"index.js": "module.exports = 1\n"}
 CLEAN_NEW = {"index.js": "module.exports = 2\n"}
@@ -406,3 +406,74 @@ def test_git_runs_without_global_or_system_config(upstream, monkeypatch):
     history.LocalGit(str(upstream))
     assert seen["env"]["GIT_CONFIG_GLOBAL"] == os.devnull and seen["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
     assert "gpg.program=false" in seen["cmd"] and "log.showSignature=false" in seen["cmd"]
+
+
+# ----------------------------------------------------------------------------- repository URL host check
+_GH_HOST = "github" + ".com"
+
+
+@pytest.mark.parametrize("url", [
+    "https://%s/a/b" % _GH_HOST,
+    "https://www.%s/a/b" % _GH_HOST,
+    "http://%s/a/b.git" % _GH_HOST,
+    "git+https://%s/a/b.git" % _GH_HOST,
+    "git+ssh://git@%s/a/b.git" % _GH_HOST,
+    "ssh://git@%s/a/b" % _GH_HOST,
+    "git://%s/a/b.git" % _GH_HOST,
+    "git@%s:a/b.git" % _GH_HOST,
+    "%s/a/b" % _GH_HOST,
+    "https://%s/a/b/tree/main" % _GH_HOST,
+    "https://%s/a/b#readme" % _GH_HOST,
+    "github:a/b",
+])
+def test_honest_repository_urls_give_owner_and_name(url):
+    assert registry.github_repo(url) == "a/b"
+    assert registry.is_github_url(url) is (not url.startswith("github:"))
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/x/%s/a/b" % _GH_HOST,
+    "https://%s.evil.example/a/b" % _GH_HOST,
+    "https://evil.example/?u=https://%s/a/b" % _GH_HOST,
+    "https://gist.%s/a/b" % _GH_HOST,
+    "https://evil%s/a/b" % _GH_HOST,
+    "https://" + _GH_HOST + "@" + "evil.example/a/b",  # the real host is after the "@"
+    "https://%s/./b" % _GH_HOST,
+    "https://%s/../b" % _GH_HOST,
+    "https://%s/a/.." % _GH_HOST,
+    "https://%s/a/." % _GH_HOST,
+    "github:../b",
+])
+def test_lookalike_repository_urls_give_nothing(url):
+    assert registry.github_repo(url) is None
+    assert registry.is_github_url(url) is False
+
+
+class _JsonOnly:
+    def __init__(self, doc):
+        self.doc = doc
+
+    def json(self, url, **_kw):
+        return self.doc
+
+
+def test_pypi_repository_is_picked_by_host_not_substring():
+    real = "https://%s/a/b" % _GH_HOST
+    doc = {"info": {"name": "pkg", "version": "1.0",
+                    "project_urls": {"Docs": "https://evil.example/x/%s/c/d" % _GH_HOST, "Source": real},
+                    "home_page": "https://%s.evil.example/e/f" % _GH_HOST},
+           "releases": {}}
+    regs = registry.Registries(_JsonOnly(doc))
+    pkg = regs.package("pypi", "pkg")
+    assert pkg.repo_url == real
+    assert regs.version_repo(pkg, "1.0") == real
+
+
+def test_pypi_lookalike_home_page_is_not_a_repository():
+    doc = {"info": {"name": "pkg", "version": "1.0", "project_urls": {},
+                    "home_page": "https://evil.example/?u=https://%s/a/b" % _GH_HOST},
+           "releases": {}}
+    regs = registry.Registries(_JsonOnly(doc))
+    pkg = regs.package("pypi", "pkg")
+    assert pkg.repo_url is None
+    assert regs.version_repo(pkg, "1.0") is None

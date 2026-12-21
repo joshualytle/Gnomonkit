@@ -1,6 +1,6 @@
 ---
 name: verify-before-asserting
-description: Activates before stating a fact about a system, claiming a fix works, citing documented behaviour, or asking the owner a question the repo or live system could answer.
+description: Activates before stating a fact about a system, claiming a fix works, citing documented behaviour, stating how a vendor product authenticates or bills, diagnosing a run that failed the same way twice, reporting work as held or waiting on a condition, or asking the owner a question the repo or live system could answer.
 ---
 
 > Full trigger text: Before stating a fact about a system — or asking the owner one — confirm it against the system. Activates whenever about to describe what an API returns, claim a fix works, cite a documented behaviour, generalise from a small sample, or write a guard/hook. Also when a documented fact and an observed one disagree, and ALWAYS before asking the owner a question that the repo, its docs, the project's memory files, or the live system could answer.
@@ -59,6 +59,48 @@ The failure mode to watch for is asking as a reflex while *feeling* diligent —
 "let me confirm the specs before recommending." Confirmation you could perform
 yourself is not diligence; it is offloading your work onto the person who
 already did it once.
+
+## A second identical failure is diagnosed from its trace
+
+When a run fails the same way twice, the next move is not a fix. Read the
+recorded decision trace of the failing run first: the reasoning, the order
+of the plans, what was dropped and what actually ran. State the cause with
+the evidence you read, then propose the fix.
+
+A tally ("this failed twice, three times") is a symptom, not a diagnosis. It
+tells you the failure repeats, not why, and a fix aimed at the tally
+(a retry, a longer timeout, a wider catch) usually ships the same failure
+with a delay.
+
+- **Fires on:** a report that the same failure came back ("failed again",
+  "same error", "still failing", "second time"). `learned_nudge.py` adds the
+  reminder to the prompt.
+- **Quiet on:** a first failure, a request to prevent a repeat ("make sure
+  it doesn't fail again"), a how-to, and code that merely contains the words.
+- **Example (synthetic):** a nightly job drops its third step twice. The
+  tally says "step three failed twice". The trace shows the planner ordered
+  step three before the step that creates its input, so it was dropped as
+  unrunnable both times. The cause is the order of the plan, not step three.
+- **No trace recorded?** Say so, and add the recording before guessing.
+
+## Vendor products: what works is not what is permitted
+
+When a reply states how a Claude product authenticates or bills (Agent SDK
+or CLI, subscription or API key, rate limits) while evaluating a tool,
+fetch the current documentation page first. Plans, limits and terms change,
+and memory of them goes stale.
+
+Then give two separate statements:
+
+1. **Technical behaviour:** what the product does when run that way (which
+   credential it reads, what it meters).
+2. **Policy:** what the current terms permit for that use.
+
+That a setup works is not evidence it is permitted, and that a document
+forbids it is not evidence it fails. Say which statement you confirmed
+from the page and which you could not. `learned_nudge.py` adds this
+reminder when a prompt asks about a Claude product together with
+authentication, a subscription, an API key, billing or a rate limit.
 
 ## Documentation is a hypothesis
 
@@ -161,6 +203,23 @@ only the live INSERT plus `SELECT COUNT(*)` says what it does.
   that flag takes tracing the workflow, not reading the purge query.
 - Run history is storage. An automation engine keeps the payloads it
   received per execution, independent of what it writes to a table.
+
+## "Waiting for X" is a claim about X, now
+
+A hold ("held while the build machine is busy", "parked until the user is
+back", "waits for the other PR") is a statement about a condition's current
+state, and conditions end. A session that set a hold and then repeats it from
+its own earlier message can keep work parked for hours after the condition
+cleared, and every report in between is false.
+
+- **Before saying anything waits on a condition, re-read the condition**:
+  the status command, the PR's state, the flag file, whatever set the hold.
+  Not your own earlier message and not a summary.
+- **A hold has an owner and a re-check.** Write down who or what ends it and
+  how it is checked ("re-read `<status command>` at the next turn"). A hold
+  nobody re-checks is a stop nobody decided.
+- **When the condition has ended, say so and resume** in the same turn,
+  rather than reporting the hold one more time.
 
 ## The owner's claims about their own system are hypotheses too
 

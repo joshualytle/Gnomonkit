@@ -176,7 +176,7 @@ def ask_claude(prompt: str, model: str) -> str:
         args += ["--model", model]
     r = subprocess.run(args + ["Answer for the conversation on stdin."], input=prompt, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
-                       cwd=tempfile.gettempdir())
+                       cwd=tempfile.gettempdir(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise RuntimeError("claude -p failed")
     return r.stdout
@@ -211,7 +211,12 @@ def ask_ollama(prompt: str, model: str) -> str:
         raise RuntimeError("the Ollama URL must be a loopback address")
     if not model:
         raise RuntimeError("no Ollama model named (orchestrator.model)")
-    body = json.dumps({"model": model, "stream": False, "format": "json", "options": {"temperature": 0},
+    import gk_localgate as LG
+    ok, line = LG.allowed(what="the orchestrator's local model")   # play: no model is loaded on the GPU (#787)
+    if not ok:
+        raise RuntimeError(line)
+    body = json.dumps({"model": model, "stream": False, "format": "json",
+                       "options": LG.gpu_options({"temperature": 0}),
                        "messages": [{"role": "system", "content": SYSTEM},
                                     {"role": "user", "content": prompt}]}).encode("utf-8")
     req = urllib.request.Request(url + "/api/chat", data=body, method="POST",
@@ -250,8 +255,8 @@ def classify(convo: str, situations: dict, m: str, model: str, ask=None) -> tupl
 
 # ---- the note ------------------------------------------------------------------------------------
 def note_text(situation: str, skills: list) -> str:
-    return (f"The conversation looks like it is at \"{situation}\". Check what you are about to do against "
-            f"these skills, and load the one that applies: {', '.join(skills)}. A suggestion from a model "
+    return (f"The conversation looks like it is at \"{situation}\". Skills that may apply to "
+            f"what you are about to do: {', '.join(skills)}. A suggestion from a model "
             "reading the conversation; if none fits, carry on.")
 
 

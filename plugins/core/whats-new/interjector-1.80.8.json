@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.8"
+   },
+   "date": "2026-12-08",
+   "note": "A handoff no longer tells the next session to re-create a routine-check timer, and the health check names a primary that still holds one."
+  }
+ ]
+}

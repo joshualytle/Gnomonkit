@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "web-search": {
+      "command": "python",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/web_search_entry.py"]
+    }
+  }
+}

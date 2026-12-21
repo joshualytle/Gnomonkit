@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.10",
+    "interjector": "1.80.17"
+   },
+   "date": "2026-12-11",
+   "note": "When memory jumps, goes over a line or alerts, the memory watch now records which processes grew, with their command lines, owning sessions and GPU memory."
+  }
+ ]
+}

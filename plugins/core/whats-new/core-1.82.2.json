@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.2"
+   },
+   "date": "2026-12-08",
+   "note": "Listing work items from a background service no longer opens a console window for each project."
+  }
+ ]
+}

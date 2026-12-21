@@ -1,6 +1,6 @@
 ---
 name: preemptive-env-audit
-description: Activates when provisioning a runner, VM or container, debugging 'command not found' in CI, or when a job fails on a missing tool: audit every workflow, give one checklist.
+description: "Activates when provisioning a runner, VM or container, debugging 'command not found' in CI, or when a job fails on a missing tool: audit every workflow, give one checklist."
 ---
 
 > Full trigger text: Before any workload first runs on a new or rebuilt machine, VM, CI runner, or container, audit EVERY workflow/script that can target it and hand the owner ONE complete install checklist — never discover missing tools one failure at a time. Activates when provisioning a runner/VM, debugging a "command not found" in CI, or when a job fails on a missing tool.

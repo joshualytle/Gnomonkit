@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.16"
+   },
+   "date": "2026-12-11",
+   "note": "The health check no longer warns about routine-check timers a session has already deleted, and names each remaining one only once."
+  }
+ ]
+}

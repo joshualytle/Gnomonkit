@@ -1,6 +1,6 @@
 ---
 name: before-you-build
-description: Activates when picking up a TODO line, issue, backlog item or milestone task: check it hasn't already shipped, and write the design doc first if intent lives nowhere.
+description: "Activates when picking up a TODO line, issue, backlog item or milestone task: check it hasn't already shipped, and write the design doc first if intent lives nowhere."
 ---
 
 # Before you build

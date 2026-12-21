@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.6",
+    "interjector": "1.80.10"
+   },
+   "date": "2026-12-08",
+   "note": "Game mode now turns on when a game is using the machine hard, not just because a launcher window fills the screen."
+  }
+ ]
+}

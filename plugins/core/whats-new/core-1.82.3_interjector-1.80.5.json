@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.3",
+    "interjector": "1.80.5"
+   },
+   "date": "2026-12-08",
+   "note": "Plugin commands no longer open a console window when a background service runs them."
+  }
+ ]
+}

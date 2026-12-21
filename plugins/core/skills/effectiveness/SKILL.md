@@ -85,6 +85,14 @@ Every figure carries MEASURED (an exact usage field or a count) or ESTIMATED
   from `env.GNOMONKIT_CONTEXT_BUDGET` in the project's `.claude` settings;
   a value that is not a positive finite number is ignored, one above 10M is
   clamped, and a settings file over 1 MB is not read).
+  An orchestrating primary (a primary other projects' primaries report to,
+  from session-dispatch's records) grows far faster than an ordinary session,
+  so its sessions are sized on their own, in a separate `orchestrators` list
+  (its current budget is `env.GNOMONKIT_ORCHESTRATOR_CONTEXT_BUDGET`, else the
+  project's), and left out of the project's row. Every row carries the
+  compaction point (`autoCompactWindow`, else `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
+  percent of the model's window, else an estimate) and a `window_warning` when
+  it sits less than 50k above the recommended budget.
   It recommends only: it never writes to a project. Applying a suggestion,
   with your own guardrails, is your overlay's job.
 - **Output digest** (only when you name your digest wrapper with

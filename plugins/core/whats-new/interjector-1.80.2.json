@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.2"
+   },
+   "date": "2026-12-07",
+   "note": "The scripted poll no longer wakes the orchestrator for a single routine report, a changing count of owner-only app entries, or its own digest lines."
+  }
+ ]
+}

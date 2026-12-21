@@ -1,0 +1,24 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.50",
+    "interjector": "1.80.56",
+    "portal": "1.2.2"
+   },
+   "date": "2026-12-19",
+   "note": "Gnomonkit now keeps your Claude plan (read from Claude Code where it can), usage limits and resets, sign-in end, bill date, an estimate of the included API credit and the judge's route in one status file (`gnomonkit plan status`), refreshed daily; set what cannot be read once at onboarding or with `gnomonkit plan set`.",
+   "ask": [
+    {
+     "key": "plan.label",
+     "os": []
+    },
+    {
+     "key": "plan.bill_day",
+     "os": []
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.76.1",
+    "interjector": "1.76.1"
+   },
+   "date": "2026-12-06",
+   "note": "The sign-in recovery never wakes a session of a paused project, and a moved sign-in date no longer leaves an old owner item open."
+  }
+ ]
+}

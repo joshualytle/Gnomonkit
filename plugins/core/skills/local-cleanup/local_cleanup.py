@@ -138,7 +138,7 @@ class Batch:
 def git_ok(d: str, *args: str) -> tuple[bool, str]:
     try:
         r = subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, timeout=120,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return r.returncode == 0, (r.stderr or r.stdout).strip()
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)
@@ -270,13 +270,13 @@ def plan(a) -> int:
 
 
 def manifests() -> list[tuple[str, dict]]:
-    roots = {os.path.join(gk_home(), "holding")}
-    if os.name == "nt":
+    roots = [os.path.join(gk_home(), "holding")]   # a list: the order of `list` must not vary between runs
+    if os.name == "nt" and os.environ.get("GNOMONKIT_HOLDING_DRIVES", "").lower() != "off":   # off: tests
         import string
         for letter in string.ascii_uppercase:
             r = "%s:\\.gnomonkit-holding" % letter
             if os.path.isdir(r):
-                roots.add(r)
+                roots.append(r)
     out = []
     for r in roots:
         for b in sorted(inv.safe_listdir(r)):

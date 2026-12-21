@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.77.1",
+    "interjector": "1.77.1"
+   },
+   "date": "2026-12-06",
+   "note": "Orchestration grants can now be given to an assistant runtime with the agent name assistant, separately from Claude Code sessions."
+  }
+ ]
+}

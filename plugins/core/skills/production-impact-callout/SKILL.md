@@ -1,19 +1,18 @@
 ---
 name: production-impact-callout
-description: Activates when writing a runbook step, deploy plan or owner checklist, or before running a restart, reload, DNS or tunnel change, live edit or live migration.
+description: Activates when giving the user a command to run, writing a runbook step, deploy plan or owner checklist, or before running a restart, reload, DNS or tunnel change, live edit or live migration.
 ---
 
-> Full trigger text: Any step that can interrupt or change a running product — a firewall reload, a container or daemon restart, a DNS or tunnel change, a live workflow edit, a migration on live tables, a deploy that serves traffic — says so in the step itself, with what it affects, for how long and whether it needs a quiet window, and is verified from outside afterwards. Activates when writing an owner checklist, a runbook step, a deploy plan, or before running such an action yourself.
+> Full trigger text: Any step that can interrupt or change a running product — a firewall reload, a container or daemon restart, a DNS or tunnel change, a live workflow edit, a migration on live tables, a deploy that serves traffic — says so in the step itself, with what it affects, for how long and whether it needs a quiet window, and is verified from outside afterwards. Every command handed to the user says what it does and whether it is required. Activates when giving the user a command to run, writing an owner checklist, a runbook step, a deploy plan, or before running such an action yourself.
 
 # Say when a step can touch the live product
 
-A common way this goes wrong: a monitoring checklist hands the owner one line
-to open a firewall port — add the allow rule, then reload the firewall. On a
-host that also runs Docker, some firewall reloads rebuild iptables without
-Docker's chains, so every container loses its network; a tunnel drops off
-the edge and the product's public endpoints fail until the containers are
-restarted, with customers on the other end. Nothing in the step warned that
-it could.
+A typical way this goes wrong: a checklist hands the owner one line to open
+a firewall port — add the allow rule, then reload the firewall. On a host
+that also runs Docker, some firewall reloads rebuild iptables without
+Docker's chains, so every container loses its network and the services
+behind them fail until the containers are restarted. Nothing in the step
+warned that it could.
 
 The failure is not the firewall. It is that a step with a blast radius was
 written in the same voice as "copy these files".
@@ -36,6 +35,16 @@ This applies equally to actions the agent runs itself and to commands it
 hands the owner. A step handed over is a step the agent is responsible for,
 and it is never buried in a numbered checklist as if it were harmless.
 
+## Every command handed over says what it does and whether it is needed
+
+Not only risky steps: **any** command given to the user to run carries one
+plain line saying what it does and whether it is required, optional, or only
+needed if something specific happened. A bare command makes the user stop and
+ask what it is and why; the agent already knows, so it says so.
+
+> Optional, to watch it live: `claude attach 0000-example-id` opens that
+> background session in this terminal; skip it and the work carries on.
+
 ## What always gets the note
 
 - Firewall reloads and rule changes (csf, ufw, iptables, security groups).
@@ -44,7 +53,7 @@ and it is never buried in a numbered checklist as if it were harmless.
 - Deploys of anything that serves live traffic: Workers, Pages, images,
   functions, edge config.
 - Live edits or publishes of a workflow on a revenue or auth path
-  (licensing, trials, revocation, payment webhooks, metadata proxies).
+  (licensing, sign-in, payments, account webhooks).
 - Migrations or writes on live databases, including "just a column".
 - CI variables, secrets or runner labels that route production builds or
   releases.
@@ -54,10 +63,10 @@ and it is never buried in a numbered checklist as if it were harmless.
 
 ## Shape of a step that follows the rule
 
-> **3. Open the exporter port.** *Affects: every container on the box loses
-> network for a few minutes while csf rebuilds its chains, so the API and
-> its webhooks are unreachable; do this in a quiet hour.* Add the line, run
-> `csf -r`, then confirm the tunnel re-registered:
+> **3. Open the metrics port.** *Affects: the containers on this host can lose
+> network for a few minutes while the firewall reloads its rules, so the
+> services behind them are unreachable; do this in a quiet hour.* Add the
+> rule, reload the firewall, then confirm the tunnel re-registered:
 > `docker logs --since 2m example_tunnel | grep -c 'Registered tunnel connection'`
 > (expect 1 or more) and that a public webhook answers 200.
 

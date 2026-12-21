@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.12",
+    "interjector": "1.80.20"
+   },
+   "date": "2026-12-11",
+   "note": "A GitHub wait you set for one run is now honoured by owner-ask filing, an owner ask that GitHub's rate limit refuses is queued and filed later instead of being lost, and a folder's repository is looked up once."
+  }
+ ]
+}

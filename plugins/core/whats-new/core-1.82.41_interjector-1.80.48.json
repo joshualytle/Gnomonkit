@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.41",
+    "interjector": "1.80.48"
+   },
+   "date": "2026-12-18",
+   "note": "A background primary whose sub-sessions still run is held at a turn end only when there is work it can start, and otherwise gets at most an hourly reminder that costs no turn."
+  }
+ ]
+}

@@ -33,6 +33,7 @@ It recurs when:
 | A judgement-heavy routine (which checks, in what order, what to look for) | a skill: when it applies, the steps, and a script for the mechanical part |
 | One long command | a script or an alias, named for what it does |
 | The same question about the same data | a script that prints the answer |
+| A small recurring read-and-summarise job that needs a light model (triage, a brief, an alert digest) | a script that gathers the input plus a job definition for `gnomonkit agent-jobs`, which runs it on a schedule as a capped Managed Agents session (docs/AGENT-JOBS.md); one that needs no model stays a plain script |
 
 Before building, grep for an existing script or skill that already does it (`before-you-build`);
 extending one beats writing a second. Put it where the process lives: one repo's process in that

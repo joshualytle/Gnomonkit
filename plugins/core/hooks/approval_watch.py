@@ -30,6 +30,11 @@ import os
 import re
 import sys
 
+try:
+    import gk_blocks as B
+except Exception:  # noqa: BLE001 - no switches: the check stays on
+    B = None
+
 MODES = ("on", "remind", "off")
 TAIL_BYTES = 512 * 1024
 MAX_LINE = 2 * 1024 * 1024
@@ -275,7 +280,7 @@ def stop_check(data: dict, extra_approve=(), extra_defer=()) -> str | None:
         return None
     if tracked(tools, texts, str(data.get("last_assistant_message") or "")):
         return None
-    return STOP_REASON
+    return STOP_REASON + (" " + B.footer("approval_watch") if B else "")
 
 
 def main() -> int:

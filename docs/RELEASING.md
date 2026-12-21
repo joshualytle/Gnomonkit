@@ -30,6 +30,10 @@ public, even after a rewrite, so the only safe public history is one that never 
    signed root commit on `public/main` in the development repository.
 5. **When the public repository is public:** protect `main` (require signed commits, no force pushes,
    no deletions) so even a mistaken push of an unsigned commit is refused.
+6. **Pick where CI runs on each repository** ([LEAK-GATES.md](LEAK-GATES.md), "Where CI runs"): on the
+   private development repository set the `CI_RUNNER_LINUX` variable to a self-hosted runner's label
+   (without it every check fails at once rather than spend paid minutes); on the public repository
+   leave it unset, so pull requests from anyone run on GitHub-hosted runners, which are free there.
 
 ## Each release
 
@@ -55,6 +59,74 @@ python scripts/release_public.py publish 0.3.0    # signs the tag (touch the key
   the export tests.
 - Never merge the release PR with GitHub's button: that creates a different, unsigned commit.
   `publish` pushes the checked commit itself and the PR shows as merged.
+
+### Choosing the number
+
+The release number is the maintainer's choice; the tool only requires `X.Y.Z` and refuses a tag that
+exists. `status` and the session-start line suggest the next patch number (0.3.0 to 0.3.1). A release
+that adds whole features (new skills, new commands, a changed default) can take the next minor number
+instead (0.3.1 to 0.4.0): nothing else differs between the two, as every plugin keeps its own version.
+
+**Renaming a release that was already checked.** The release's state folder is named by its number,
+and so are the accepted review findings and the recorded origins in it, so checking under a new number
+starts without them. Seed the new folder before its first build: copy `origins.json` across, and copy
+`state.json` with its `version` set to the new number, so `build` carries the content-keyed accepts as
+it does across rebuilds. Then build and `check` again under the new number; the accepts that still match
+the tree are reported as matched, and anything new is reviewed as usual.
+
+### The changelog before signing
+
+`build` and `check` print a plain-language list of every change since the last published tag and write
+it next to the build (`changes.md` in the release's state folder): one line per commit that touches a
+published path, oldest first, each with where it came from: **owner item**, **maintenance** or
+**third-party review**. Commits that only bump versions or the CHANGELOG are listed in their own
+section, the CHANGELOG headings the release adds are listed, and a published file that changed without
+any listed commit explaining it is listed too, so nothing reaches the release unlisted.
+
+- **Where a line comes from.** Each commit to the development repository that touches a published path
+  carries two trailers in the last paragraph of its message:
+
+  ```text
+  Origin: owner item #12        (or: maintenance, or: third-party review (<who>))
+  Release-Note: One plain sentence a user would understand.
+  ```
+
+  `scripts/trailer_check.py` enforces both: the commit-msg hook (`scripts/install_hooks.py`) refuses a
+  commit that touches a published path without them, and the gates workflow checks every commit in a pull
+  request. Bot commits (dependabot) are skipped; record their origin with `release_public.py origin`.
+  Without `Release-Note:` the line is the commit subject, marked as such. The issue number after
+  `owner item` is optional; commit messages stay in the development repository.
+- **What users are told after an update.** Commit messages never leave the development repository, so a
+  commit that bumps a plugin version also adds its notes as a file the core plugin carries,
+  `plugins/core/whats-new/<plugin>-<version>[_...].json`, one per release so parallel pull requests never
+  touch the same file. `python scripts/release_notes.py add --message-file <msg>` writes it from the
+  message: the versions the subject names (`core 1.74.0, interjector 1.74.0: ...`), the `Release-Note:`
+  and optional trailers in the same last paragraph:
+
+  ```text
+  Release-Attention: behaviour-change    (or new-refusal, or action-needed: listed first, and kept in
+                                          "attention only" mode)
+  Release-OS: windows                    (one or more of windows, macos, linux: the note is shown and
+                                          counted only there; a change that only exists on one system)
+  Release-Ask: queue.hidden_desktop windows   (repeatable: a setting this release adds that needs the
+                                               user's choice, optionally only on windows/macos/linux)
+  ```
+
+  `git add` the file and commit with `git commit -F <msg>`. `trailer_check.py` (the commit-msg hook and
+  CI) refuses a version bump whose file is missing or does not match its trailers. At the first session
+  start after an update, core's `whats_new` hook shows the notes between the user's last seen versions and
+  the installed ones, once per user per version, and asks the `Release-Ask` settings the user has not set
+  ([ONBOARDING.md](ONBOARDING.md#keeping-it-up-to-date)). The notes from before this existed are in one
+  seeded file, written by `release_notes.py seed <last release tag> <ref>` with the hand marks in
+  `scripts/release_notes_seed.json`.
+- **A commit without an origin** shows `origin not recorded`. Record it without rewriting history:
+  `release_public.py origin 0.3.0 <sha> "maintenance"`. The record sits beside the build and survives a
+  rebuild.
+- **Enforcement.** `propose` and `publish` refuse while any origin is unrecorded, while a changed file
+  has no listed commit explaining it (the source does not descend from the last release), or when `changes.md` is
+  missing, was written for another build, was edited, or no longer matches what git says (run `check`
+  again and re-read it). `propose` puts the list in the release PR; `publish` prints it right before the
+  tag is signed.
 
 ### Reading the diff: the triage page
 
@@ -107,11 +179,6 @@ stays the manual steps above.
   repository's `main` (one read-only `ls-remote`) to confirm it matches the lineage. `--json` gives the
   same as data, `--markdown` the tracking issue's body. When the published files are identical to the
   source's, the gap is zero even if commits touched them (a change and its revert).
-- **A weekly workflow** (`.github/workflows/release-waiting.yml`, development repository only, also run
-  by hand with workflow_dispatch) runs `status --fetch`. When the oldest waiting change is older than
-  `release_after_days` in `release/config.json` (default 7), it opens an issue titled
-  `Release waiting: N changes since vX.Y.Z`, or updates the open one, and closes it once nothing is
-  waiting.
 - **A session-start line from core**, only in a checkout that has `release/config.json` (the
   development repository itself) and at most once a day per repository: when the gap is past the same
   threshold, the session sees `Release waiting: <the verdict>`. It never touches the network, so it is

@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.47",
+    "interjector": "1.80.52",
+    "supply-chain": "1.0.10"
+   },
+   "date": "2026-12-19",
+   "note": "Hook notes on tool calls no longer tell the session to load a skill, each is shown once per session, and at most notices.tool_notes_max of them (default 12) are added to one session's tool calls, while refusals and guard notes are never held back."
+  }
+ ]
+}

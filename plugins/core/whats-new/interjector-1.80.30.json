@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.30"
+   },
+   "date": "2026-12-14",
+   "note": "A session list that cannot be read after a restart now gives one alert rather than one for every retry."
+  }
+ ]
+}

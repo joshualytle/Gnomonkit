@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.19"
+   },
+   "date": "2026-12-11",
+   "note": "A test run can no longer register or remove a real scheduled task, and the health check names a timer task whose script is missing or outside the Gnomonkit home."
+  }
+ ]
+}

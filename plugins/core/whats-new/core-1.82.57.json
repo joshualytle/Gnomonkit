@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.57"
+   },
+   "date": "2026-12-19",
+   "note": "A job waiting in the heavy-job queue, including one held while you play, is no longer dropped when the queue's state file cannot be read, and a job that is removed says what removed it."
+  }
+ ]
+}

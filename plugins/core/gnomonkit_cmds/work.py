@@ -9,6 +9,9 @@
     gnomonkit work next REF "TEXT"
     gnomonkit work link REF URL-OR-PATH
     gnomonkit work close REF [--note TEXT]
+    gnomonkit work cost REF [--save] | --backfill | --list   what items cost (a local ledger, never on GitHub)
+    gnomonkit work estimate REF... | --milestone M | --check   plan usage an item or milestone will need
+    gnomonkit work size REF S|M|L|none
     gnomonkit work owner <file|list|done>   the owner queue: steps only a person can take (gk:owner issues)
 
 Every command takes --repo owner/name and --json. REF is an issue number, owner/name#N or the
@@ -24,7 +27,9 @@ gk:review); done means closed. The body keeps five sections the commands rewrite
 State, Next step, Links) and leaves every other line alone. Progress is comments, one per step; a
 comment the commands write ends with a hidden marker naming the session and the machine's label, so
 a claim can be read back. A claim with no comment for work.stale_hours (default 24) is stale and can
-be taken with --take.
+be taken with --take. A claim made on this machine by a session that no longer runs here is ORPHANED
+(`list` and `show` say so) and can be taken with --take at once, no reason needed: otherwise a sub that
+ended without closing out holds its item for a day while everyone reads it as taken.
 
 Every GitHub call is `gh`, run with the user's own login. No `gh`, not logged in, or offline: the
 command says so and exits 2. Issue text is untrusted: it is scrubbed of secrets before it is shown,
@@ -39,11 +44,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from . import _common as C
 from . import _plan as P
 from . import _plans
+from . import _work_cost as K
 from . import _work_source as W
 
 SECTIONS = ("Goal", "Done when", "State", "Next step", "Links")
@@ -66,7 +73,7 @@ _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 def register(sub) -> None:
     p = sub.add_parser("work", help="work items that outlast a session, kept as GitHub issues",
                        description=__doc__.split("\n\n")[0])
-    ps = p.add_subparsers(dest="work_cmd", metavar="<list|show|new|claim|note|state|next|link|close|owner>")
+    ps = p.add_subparsers(dest="work_cmd", metavar="<list|show|new|claim|note|state|next|link|close|cost|estimate|size|roadmap|week|owner>")
 
     def cmd(name, fn, hlp, ref=True):
         q = ps.add_parser(name, help=hlp)
@@ -93,6 +100,8 @@ def register(sub) -> None:
                    help="an item that must be closed first (repeat); dispatch will not start this one before")
     q.add_argument("--touches", action="append", default=[], metavar="PATH",
                    help="a file or folder this item changes (repeat); items that overlap are not started together")
+    q.add_argument("--size", type=str.upper, choices=P.SIZES,
+                   help="its rough size (S, M or L): the class its usage estimate is learned from")
     q = cmd("claim", cmd_claim, "mark the item active for this session")
     q.add_argument("--as", dest="name", metavar="NAME", help="the session's name (default: <repo>:<session id>)")
     q.add_argument("--take", nargs="?", const="", default=None, metavar="WHY",
@@ -109,9 +118,26 @@ def register(sub) -> None:
     q.add_argument("target", metavar="URL-OR-PATH")
     q = cmd("close", cmd_close, "the item is done: close the issue")
     q.add_argument("--note", help="what was done, as the closing comment")
+    q = cmd("cost", cmd_cost, "what an item cost in plan usage, from the transcripts (kept locally)", ref=False)
+    q.add_argument("ref", nargs="?", metavar="REF", help="the item (issue number, owner/name#N or URL)")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--save", action="store_true", help="also save the figure to the local cost ledger")
+    g.add_argument("--backfill", action="store_true",
+                   help="save every closed item whose transcripts (or limit-meter samples) still exist")
+    g.add_argument("--list", action="store_true", help="the ledger: every item saved so far")
+    q = cmd("estimate", cmd_estimate, "the plan usage an open item or milestone will need, learned from the ledger",
+            ref=False)
+    q.add_argument("refs", nargs="*", metavar="REF", help="items to estimate")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--milestone", metavar="M", help="a milestone (number or title): its open items summed")
+    g.add_argument("--check", action="store_true", help="calibration: leave-one-out over the finished items")
+    q = cmd("size", cmd_size, "set an item's size (S, M or L), the class its estimate is learned from")
+    q.add_argument("size", type=str.upper, choices=P.SIZES + ("NONE",))
     from . import _owner_queue
     _owner_queue.register(ps, sys.modules[__name__])
     _plans.register(ps)
+    from . import _roadmap
+    _roadmap.register(ps, sys.modules[__name__])
     p.set_defaults(func=lambda a: (p.print_help(), 0)[1])
 
 
@@ -156,9 +182,48 @@ def _outgoing(text: str) -> str:
 _VISIBILITY: dict = {}
 
 
+LOOKUP_PAUSES = (2, 6)     # seconds waited before each retry of a lookup GitHub's rate limit refused
+_sleep = time.sleep
+GIT = "git"
+_REMOTE = re.compile(r"(?:https://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+
+def remote_repo(cwd: str | None = None) -> str | None:
+    """owner/name from the folder's git remote (origin first), with no network call; None when there is none."""
+    try:
+        out = subprocess.run([GIT, "remote", "-v"], cwd=cwd, capture_output=True, text=True, timeout=15,
+                             stdin=subprocess.DEVNULL, creationflags=W.NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    urls = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            urls.setdefault(parts[0], parts[1])
+    for name in ["origin"] + sorted(k for k in urls if k != "origin"):
+        m = _REMOTE.match(urls.get(name, ""))
+        if m:
+            return m.group(1)
+    return None
+
+
+def _gh_json_paced(args, cwd=None):
+    """gh_json, retried after a short pause while GitHub's rate limit refuses it (a reset more than a
+    minute away is not waited for)."""
+    for pause in LOOKUP_PAUSES + (None,):
+        try:
+            return W.gh_json(args, cwd=cwd)
+        except W.GhError as e:
+            if e.kind != "rate-limit" or pause is None or (e.reset and e.reset - time.time() > 60):
+                raise
+            _sleep(pause)
+
+
 def _view_repo(repo: str | None, cwd: str | None = None):
     """(nameWithOwner, visibility) for `repo`, or for the repository of `cwd` when repo is None.
-    None when cwd has no GitHub repository."""
+    None when cwd has no GitHub repository. When the lookup for cwd can't be answered (rate limit, offline)
+    but the git remote names a repository, (that name, "UNKNOWN"): the name without its visibility."""
     key = repo.lower() if repo else None
     if key and key in _VISIBILITY:
         return _VISIBILITY[key]
@@ -172,10 +237,18 @@ def _view_repo(repo: str | None, cwd: str | None = None):
             raise C.CommandError(str(e)) from None
         _VISIBILITY[key] = _VISIBILITY[out[0].lower()] = out
         return out
+    hit = _folder_cache_get(cwd, None if repo is None else "repo:" + key)
+    if hit:
+        return hit
     args = ["repo", "view"] + ([repo] if repo else []) + ["--json", "nameWithOwner,isPrivate,visibility"]
     try:
-        data = W.gh_json(args, cwd=cwd)
+        data = _gh_json_paced(args, cwd=cwd)
     except W.GhError as e:
+        if repo is None and e.kind in ("rate-limit", "offline"):
+            name = remote_repo(cwd)
+            if name:
+                return (name, "UNKNOWN")
+            raise C.CommandError(str(e)) from None
         if repo is None and e.kind in ("not-found", "failed"):
             return None
         if e.kind == "not-found":
@@ -191,7 +264,82 @@ def _view_repo(repo: str | None, cwd: str | None = None):
     _VISIBILITY[data["nameWithOwner"].lower()] = out
     if key:
         _VISIBILITY[key] = out
+        _folder_cache_put(cwd, out, "repo:" + key)
+    else:
+        _folder_cache_put(cwd, out)
     return out
+
+
+# The repository of a folder (and the visibility of a repository named with --repo), kept for a short while on disk,
+# so a command (and every session that runs one in the same folder) does not spend a paced GitHub call on
+# `gh repo view` each time. Short, because a repository can
+# change its visibility and a public one is refused.
+FOLDER_CACHE_S = 900
+# A repository named with --repo: kept only briefly, because a repository made public must be refused soon after.
+NAMED_REPO_CACHE_S = 120
+
+
+def _folder_cache_path() -> str:
+    return os.path.join(C.gnomonkit_home(), "repo-by-folder.json")
+
+
+def _folder_key(cwd) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(cwd or os.getcwd())))
+
+
+def _folder_cache_get(cwd, key: str | None = None):
+    """The cached (name, visibility) for a folder, or with `key` for a named repository (`repo:owner/name`)."""
+    try:
+        with open(_folder_cache_path(), encoding="utf-8") as fh:
+            ent = json.load(fh).get(key or _folder_key(cwd))
+        keep = NAMED_REPO_CACHE_S if (key or "").startswith("repo:") else FOLDER_CACHE_S
+        if ent and time.time() - float(ent["at"]) < keep and ent["vis"] != "UNKNOWN":
+            return (str(ent["name"]), str(ent["vis"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _folder_cache_put(cwd, out, key: str | None = None) -> None:
+    if not out or out[1] == "UNKNOWN":
+        return
+    path = _folder_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        lock = _file_lock(path)
+    except OSError:
+        return
+    with lock:                  # read, change, replace as one: a concurrent writer keeps its entry
+        _folder_cache_write(path, cwd, out, key)
+
+
+def _file_lock(path):
+    """The shared pace's file lock (hooks/gk_ghpace.py) for a read-modify-write; a do-nothing context without it."""
+    pace = W._pace()
+    if pace is not None and hasattr(pace, "locked"):
+        return pace.locked(path)
+    import contextlib
+    return contextlib.nullcontext()
+
+
+def _folder_cache_write(path, cwd, out, key) -> None:
+    try:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        now = time.time()
+        data = {k: v for k, v in data.items() if isinstance(v, dict) and now - float(v.get("at") or 0) < FOLDER_CACHE_S}
+        data[key or _folder_key(cwd)] = {"name": out[0], "vis": out[1], "at": now}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def _allowed_public() -> set:
@@ -217,11 +365,16 @@ def resolve_repo(args, ref_repo: str | None = None) -> str:
     if explicit:
         return _check_repo(explicit.strip())
     here = _view_repo(None, cwd=os.getcwd()) if shutil.which("gh") else None   # no gh: not a GitHub-only setup
-    if here and here[1] != "PUBLIC":
+    if here and here[1] not in ("PUBLIC", "UNKNOWN"):
         return here[0]
     configured, _src = C.setting("work.repo")
     if configured:
         return _check_repo(str(configured).strip())
+    if here and here[1] == "UNKNOWN":
+        raise C.CommandError(
+            "this folder's git remote names %s, but GitHub could not be asked whether it is private (its rate "
+            "limit refused the lookup, or it is unreachable), so work items are not written there yet. Nothing "
+            "is wrong with your settings: retry in a few minutes, or pass --repo owner/name" % here[0])
     if here:
         raise C.CommandError("this project's repository (%s) is public, and no work repository is set. Set a "
                              "private one: `gnomonkit profile set work.repo=owner/name`" % here[0])
@@ -268,7 +421,50 @@ def machine_label() -> str:
     if not raw:
         data = C.read_toml(os.path.join(C.gnomonkit_home(), "machine.toml")) or {}
         raw = str(data.get("label") or "").strip() if isinstance(data, dict) else ""
-    return raw if _LABEL.match(raw) else "an unlabelled machine"
+    return raw if _LABEL.match(raw) else UNLABELLED
+
+
+UNLABELLED = "an unlabelled machine"
+_LIVE_STATUS = ("busy", "idle", "waiting")
+
+
+def running_sids():
+    """The 8-character session id prefixes of the sessions running on this machine (Claude Code's session
+    list), or None when that list can't be read: then no claim is called orphaned."""
+    hooks = os.path.join(C.core_dir(), "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    import gk_grants as G
+    rows = G.fetch_sessions()
+    if rows is None:
+        return None
+    return {str(e.get("sessionId") or "")[:8] for e in rows
+            if str(e.get("sessionId") or "") and (e.get("status") in _LIVE_STATUS
+                                                    or e.get("state") in ("working", "blocked"))}
+
+
+def _transcript_here(sid8: str) -> bool:
+    """A transcript of the session whose id starts with `sid8` is on this machine."""
+    base = os.path.join(C.claude_home(), "projects")
+    try:
+        return any(f.startswith(sid8) and f.endswith(".jsonl")
+                   for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))
+                   for f in os.listdir(os.path.join(base, d)))
+    except OSError:
+        return False
+
+
+def claimed_here(claim: dict | None) -> bool:
+    """The claim was made on this machine: its label matches, and the label is a real one or the claiming
+    session's transcript is here (two unlabelled machines would otherwise look alike)."""
+    if not claim or len(claim.get("sid") or "") < 8 or claim.get("machine") != machine_label():
+        return False
+    return claim["machine"] != UNLABELLED or _transcript_here(claim["sid"][:8])
+
+
+def is_orphaned(claim: dict | None, running) -> bool:
+    """Claimed on this machine by a session that is no longer running here."""
+    return running is not None and claimed_here(claim) and claim["sid"][:8] not in running
 
 
 def _repo_label(cwd: str) -> str:
@@ -477,7 +673,20 @@ def _row(repo: str, issue: dict, hours: float) -> dict:
     return {"repo": repo, "number": issue.get("number"), "ref": "%s#%s" % (repo, issue.get("number")),
             "title": _title(issue), "state": st, "url": issue.get("url"),
             "claimed_by": (claim or {}).get("session") or None, "machine": (claim or {}).get("machine") or None,
-            "last_activity_age": W.age(time.time() - last) if last else None, "stale": W.is_stale(issue, hours)}
+            "last_activity_age": W.age(time.time() - last) if last else None, "stale": W.is_stale(issue, hours),
+            "orphaned": False}
+
+
+def _mark_orphans(pairs: list) -> None:
+    """Set `orphaned` on each (row, issue) whose claim was made here by a session no longer running. The
+    session list is read only when some claim was made on this machine."""
+    claims = [(r, W.claim_of(i)) for r, i in pairs if r["state"] == "active"]
+    claims = [(r, c) for r, c in claims if claimed_here(c)]
+    if not claims:
+        return
+    running = running_sids()
+    for r, c in claims:
+        r["orphaned"] = is_orphaned(c, running)
 
 
 def _row_text(r: dict) -> str:
@@ -487,7 +696,8 @@ def _row_text(r: dict) -> str:
                                          r["last_activity_age"] or "?")
     elif r["last_activity_age"]:
         who = "  (%s ago)" % r["last_activity_age"]
-    return "  #%-5s %-8s %s%s%s" % (r["number"], r["state"], r["title"][:90], who, "  STALE" if r["stale"] else "")
+    flag = ("  ORPHANED" if r.get("orphaned") else "") + ("  STALE" if r["stale"] else "")
+    return "  #%-5s %-8s %s%s%s" % (r["number"], r["state"], r["title"][:90], who, flag)
 
 
 def cmd_list(args) -> int:
@@ -511,22 +721,28 @@ def cmd_list(args) -> int:
             wanted.setdefault(r.lower(), set()).add(it["number"])
             if r.lower() not in {x.lower() for x in repos}:
                 repos.append(r)
-    rows = []
+    rows, pairs = [], []
     for repo in repos:
         try:
-            issues = W.list_issues(repo, state="all" if args.all else "open")
+            issues = W.list_issues(repo, state="all" if args.all else "open", cache=True)
         except W.GhError as e:
             raise C.CommandError(str(e)) from None
         _summarise(repo, issues, complete=len(issues) < W.LIST_LIMIT)
         for issue in issues:
+            held = None
             if args.mine:
                 claim = W.claim_of(issue) if W.state_of(issue) == "active" else None
-                ours = issue["number"] in wanted.get(repo.lower(), set())
-                if not ours and claim:
-                    ours = (claim.get("sid") == sid[:8]) if sid else (claim.get("machine") == here)
+                # held: the claim is this session's own, not just an item it wrote to (dispatch's `done` reads it)
+                held = bool(claim) and ((claim.get("sid") == sid[:8]) if sid else (claim.get("machine") == here))
+                ours = held or issue["number"] in wanted.get(repo.lower(), set())
                 if not ours:
                     continue
-            rows.append(_row(repo, issue, hours))
+            row = _row(repo, issue, hours)
+            if held is not None:
+                row["held"] = held
+            rows.append(row)
+            pairs.append((row, issue))
+    _mark_orphans(pairs)
     rows.sort(key=lambda r: (_ORDER.get(r["state"], 9), r["repo"].lower(), r["number"] or 0))
     if args.json:
         return _emit(args, {"items": rows, "stale_hours": hours}, "")
@@ -538,6 +754,9 @@ def cmd_list(args) -> int:
         lines += [_row_text(r) for r in mine]
     if any(r["stale"] for r in rows):
         lines.append("STALE: active with no comment for %g h; `gnomonkit work claim N --take` takes it over." % hours)
+    if any(r.get("orphaned") for r in rows):
+        lines.append("ORPHANED: claimed on this machine by a session that no longer runs; "
+                     "`gnomonkit work claim N --take` takes it over, no reason needed.")
     print("\n".join(lines))
     return 0
 
@@ -553,6 +772,7 @@ def item_view(repo: str, issue: dict, comments: int = SHOW_COMMENTS) -> dict:
     """Everything `show` prints, scrubbed: the sections, the claim, the latest comments."""
     hours = _stale_hours()
     row = _row(repo, issue, hours)
+    _mark_orphans([(row, issue)])
     body = W.scrub_or_withhold(issue.get("body") or "", "body")
     claim = W.claim_of(issue) if row["state"] == "active" else None
     cs = [c for c in issue.get("comments") or [] if isinstance(c, dict)]
@@ -575,7 +795,9 @@ def cmd_show(args) -> int:
     if v["state"] == "active":
         out.append("Claimed by %s on %s; last activity %s ago%s" % (
             v["claimed_by"] or "(no claim comment)", v["machine"] or "?", v["last_activity_age"] or "?",
-            " (STALE: take it with `gnomonkit work claim %d --take`)" % v["number"] if v["stale"] else ""))
+            " (%s: take it with `gnomonkit work claim %d --take`)" % (
+                "ORPHANED, its session no longer runs here" if v["orphaned"] else "STALE", v["number"])
+            if v["stale"] or v["orphaned"] else ""))
     out += ["", UNTRUSTED, "", _fence(v["body"], " issue body (untrusted)")]
     if v["comments"]:
         out += ["", "Latest comments (%d of %d):" % (len(v["comments"]), v["comment_count"])]
@@ -596,6 +818,8 @@ def cmd_new(args) -> int:
     body = new_body(args.goal, args.done_when, args.next, list(args.link or []))
     if args.blocked_by or args.touches:
         body = P.set_item_plan(body, args.blocked_by, args.touches)
+    if getattr(args, "size", None):
+        body = P.set_item_size(body, args.size)
     extra = []
     if args.milestone:
         if W.is_ado(repo):
@@ -638,17 +862,20 @@ def cmd_claim(args) -> int:
     if st == "active" and not _is_mine(claim, name):
         holder = (claim or {}).get("session") or "someone (no claim comment)"
         stale = W.is_stale(issue, _stale_hours())
+        orphan = claimed_here(claim) and is_orphaned(claim, running_sids())
         last = W.last_activity(issue)
         if args.take is None:
             raise C.CommandError(
                 "%s#%d is claimed by %s on %s, last active %s ago%s. If that session is gone, take it over: "
                 "gnomonkit work claim %d --take \"why\"" % (
                     repo, n, holder, (claim or {}).get("machine") or "?", W.age(time.time() - last) if last else "?",
-                    " (stale)" if stale else "", n))
-        if not args.take.strip() and not stale:
+                    " (orphaned: its session no longer runs here; --take needs no reason)" if orphan
+                    else " (stale)" if stale else "", n))
+        if not args.take.strip() and not (stale or orphan):
             raise C.CommandError("%s#%d's claim by %s is live (a comment within %g h); --take needs a reason: "
                                  "--take \"why\"" % (repo, n, holder, _stale_hours()))
-        took = (holder, args.take.strip() or "the claim was stale (no comment for over %g h)" % _stale_hours())
+        took = (holder, args.take.strip() or ("the session that claimed it no longer runs on this machine" if orphan
+                                              else "the claim was stale (no comment for over %g h)" % _stale_hours()))
     body = set_section(issue.get("body") or "", "State",
                        "active: claimed by `%s` on %s, %s." % (name, machine_label(), _when()))
     _write_body(repo, n, body, add=[W.STATE_LABELS["active"]], remove=_state_labels(issue, "active"))
@@ -727,6 +954,16 @@ def cmd_link(args) -> int:
     return _emit(args, {"repo": repo, "number": n, "added": True}, "linked %s on %s#%d" % (target, repo, n))
 
 
+def _journal_closed(ref: str) -> None:
+    """The activity journal's `item-closed` record, in every project with an open goal naming the item (it meets
+    them). Best effort: a close never fails on the journal."""
+    try:
+        from . import _journal as J
+        J.item_closed(ref)
+    except Exception as e:  # noqa: BLE001
+        print("gnomonkit: the journal was not updated (%s)" % type(e).__name__, file=sys.stderr)
+
+
 def cmd_close(args) -> int:
     repo, issue = _item(args, need_open=True)
     n, note = issue["number"], (args.note or "").strip()
@@ -742,4 +979,212 @@ def cmd_close(args) -> int:
         _gh(["issue", "close", str(n), "--repo", repo])
     _remember(repo, issue, closed=True)
     _summarise(repo, [dict(issue, state="CLOSED")], complete=False)
-    return _emit(args, {"repo": repo, "number": n, "state": "closed"}, "closed %s#%d" % (repo, n))
+    cost = save_cost(repo, n)
+    _journal_closed("%s#%d" % (repo, n))
+    return _emit(args, {"repo": repo, "number": n, "state": "closed", "cost_saved": cost is not None},
+                 "closed %s#%d%s" % (repo, n, "; its cost (%s, kept locally) is in the cost ledger"
+                                     % K.usd_text(cost["usd"]) if cost else ""))
+
+
+# ---- cost ----------------------------------------------------------------------------------------
+_COST_FIELDS = W.ISSUE_FIELDS + ",milestone"
+
+
+def _cost_issue(repo: str, n: int) -> dict:
+    """The item with what the cost record keeps (its milestone too, on GitHub)."""
+    if W.is_ado(repo):
+        return W.view_issue(repo, n)
+    data = W.gh_json(["issue", "view", str(n), "--repo", repo, "--json", _COST_FIELDS])
+    if not isinstance(data, dict) or not isinstance(data.get("number"), int):
+        raise W.GhError("gh issue view returned no issue for %s#%d" % (repo, n), "not-found")
+    return data
+
+
+def save_cost(repo: str, n: int):
+    """Measure the item and save it to the local cost ledger. Best effort (a close never fails on it):
+    the folded record, or None when nothing could be measured or saved."""
+    try:
+        rec = K.item_cost(repo, _cost_issue(repo, n))
+        return K.save(rec) if rec["sessions"] else None
+    except Exception as e:  # noqa: BLE001 - the ledger is a convenience; the close itself is done
+        print("gnomonkit: the item's cost was not saved (%s)" % type(e).__name__, file=sys.stderr)
+        return None
+
+
+def _cost_text(rec: dict) -> list:
+    out = ["%s  %s  %s%s" % (rec["ref"], K.usd_text(rec["usd"]), rec.get("state") or "?",
+                             "" if rec.get("complete") else "  (incomplete: a transcript is gone)"),
+           "  %d turns, %.1f active hours, size %s, %s" % (
+               rec.get("turns") or 0, rec.get("active_hours") or 0, rec.get("size") or "not set",
+               ", ".join("%s %s" % (m, K.usd_text(v)) for m, v in (rec.get("by_model") or {}).items()) or "no turns")]
+    for sid, s in sorted((rec.get("sessions") or {}).items()):
+        out.append("  session %s (%s): %s from %s" % (sid[:8], s.get("why") or "?", K.usd_text(s.get("usd")),
+                                                      s.get("source")))
+    return out
+
+
+def _repos_for_backfill(args) -> list:
+    if args.repo:
+        return [resolve_repo(args)]
+    out = []
+    try:
+        out.append(resolve_repo(args))
+    except C.CommandError:
+        pass
+    for r in W.repos_to_index():
+        try:
+            r = _check_repo(r)
+        except C.CommandError:
+            continue
+        if r.lower() not in {x.lower() for x in out}:
+            out.append(r)
+    if not out:
+        raise C.CommandError("no repository to read: pass --repo owner/name")
+    return out
+
+
+def _closed_items(repo: str) -> list:
+    if W.is_ado(repo):
+        return W.list_issues(repo, state="closed", bodies=True)
+    data = W.gh_json(["issue", "list", "--repo", repo, "--label", W.WORK_LABEL, "--state", "closed",
+                      "--limit", str(W.LIST_LIMIT), "--json", _COST_FIELDS])
+    return [i for i in data or [] if isinstance(i, dict) and isinstance(i.get("number"), int)]
+
+
+def cmd_cost(args) -> int:
+    if args.list:
+        rows = sorted(K.read_ledger().values(), key=lambda r: (str(r.get("closed") or "~"), r["ref"]))
+        if args.json:
+            return _emit(args, {"items": rows, "ledger": K.ledger_path()}, "")
+        lines = ["%d item%s in the cost ledger (%s), kept on this machine only:"
+                 % (len(rows), "" if len(rows) == 1 else "s", K.ledger_path())]
+        for r in rows:
+            lines.append("  %-40s %9s  %-6s size %-3s %s%s" % (
+                r["ref"][:40], K.usd_text(r["usd"]), r.get("state") or "?", r.get("size") or "-",
+                str(r.get("closed") or "")[:10], "" if r.get("complete") else "  incomplete"))
+        print("\n".join(lines))
+        return 0
+    if args.backfill:
+        report = []
+        ledger = K.read_ledger()
+        for repo in _repos_for_backfill(args):
+            try:
+                issues = _closed_items(repo)
+            except W.GhError as e:
+                report.append({"repo": repo, "error": str(e)})
+                continue
+            row = {"repo": repo, "closed": len(issues), "saved": 0, "incomplete": 0, "nothing_here": 0,
+                   "unchanged": 0, "limited": len(issues) >= W.LIST_LIMIT}
+            for issue in issues:
+                if not W.is_work_item(issue):
+                    continue
+                rec = K.item_cost(repo, issue)
+                if not rec["sessions"] or not rec["usd"]:
+                    row["nothing_here"] += 1
+                    continue
+                before = ledger.get(rec["ref"].lower())
+                after = K.save(rec)
+                if before and after == before:
+                    row["unchanged"] += 1
+                    continue
+                row["saved"] += 1
+                row["incomplete"] += 0 if after["complete"] else 1
+            report.append(row)
+        if args.json:
+            return _emit(args, {"repos": report, "ledger": K.ledger_path()}, "")
+        lines = []
+        for r in report:
+            if r.get("error"):
+                lines.append("%s: not read (%s)" % (r["repo"], r["error"]))
+                continue
+            lines.append("%s: %d closed items read%s; %d saved (%d incomplete), %d already in the ledger, %d with "
+                         "no session or transcript on this machine" % (
+                             r["repo"], r["closed"], " (the newest %d only)" % W.LIST_LIMIT if r["limited"] else "",
+                             r["saved"], r["incomplete"], r["unchanged"], r["nothing_here"]))
+        lines.append("ledger: %s (local; nothing about cost is written to GitHub)" % K.ledger_path())
+        print("\n".join(lines))
+        return 0
+    if not args.ref:
+        raise C.CommandError("give an item (REF), or --backfill, or --list")
+    ref_repo, n = parse_ref(args.ref)
+    repo = resolve_repo(args, ref_repo)
+    try:
+        issue = _cost_issue(repo, n)
+    except W.GhError as e:
+        raise C.CommandError(str(e)) from None
+    if not W.is_work_item(issue):
+        raise C.CommandError("%s#%d is not a work item" % (repo, n))
+    rec = K.item_cost(repo, issue)
+    saved = K.read_ledger().get(rec["ref"].lower())
+    out = K.save(rec) if args.save else K.merge(saved, rec)
+    out = dict(out, saved=bool(args.save and rec["sessions"]) or bool(saved))
+    if args.json:
+        return _emit(args, out, "")
+    lines = _cost_text(out)
+    if not out["sessions"]:
+        lines.append("  no session that held it was found on this machine")
+    lines.append("  %s" % ("saved in the local cost ledger" if out["saved"] else "not saved (--save keeps it)"))
+    print("\n".join(lines))
+    return 0
+
+
+# ---- estimates ---------------------------------------------------------------------------------------
+def estimate_inputs():
+    """(pool of finished items, rate, calibration): what every estimate view reads."""
+    from . import _work_estimate as E
+    pool = E.finished(K.read_ledger())
+    try:
+        rate = E.rate()
+    except Exception:  # noqa: BLE001 - no rate means USD only, never a failure
+        rate = {"usd_per_pct": None, "source": "none"}
+    return pool, rate, E.calibration(K.ledger_path(), pool)
+
+
+def cmd_estimate(args) -> int:
+    from . import _work_estimate as E
+    pool, rate, cal = estimate_inputs()
+    if args.check:
+        c = E.check(pool)
+        if args.json:
+            return _emit(args, dict(c, rate=rate), "")
+        print("calibration over %d finished item%s (%s)" % (c["n"], "" if c["n"] == 1 else "s", c["method"]))
+        print("  " + E.error_text(c))
+        return 0
+    if args.milestone:
+        repo = resolve_repo(args)
+        m = _plans.find_milestone(repo, args.milestone)
+        items = [i for i in _plans._issues(repo) if _plans._ms_title(i) == m.get("title")
+                 and W.is_work_item(i) and W.state_of(i) != "closed"]
+        rows = [{"repo": repo, "number": i["number"], "title": _title(i), "size": P.item_size(i.get("body"))}
+                for i in items]
+        e = E.milestone(pool, rows, rate)
+        out = {"repo": repo, "milestone": m.get("title"), "estimate": e, "items": rows, "calibration": cal}
+        return _emit(args, out, "%s milestone %s: %d open item%s: %s\n  %s" % (
+            repo, m.get("title"), len(rows), "" if len(rows) == 1 else "s", E.text(e), E.error_text(cal)))
+    if not args.refs:
+        raise C.CommandError("give one or more items (REF), --milestone M, or --check")
+    out, lines = [], []
+    for ref in args.refs:
+        a = type(args)(**dict(vars(args), ref=ref))
+        repo, issue = _item(a)
+        size = P.item_size(issue.get("body"))
+        e = E.estimate(pool, repo, size, rate)
+        out.append({"repo": repo, "number": issue["number"], "title": _title(issue), "size": size, "estimate": e})
+        lines.append("%s#%d (size %s): %s" % (repo, issue["number"], size or "not set", E.text(e)))
+    lines.append("  " + E.error_text(cal))
+    return _emit(args, {"items": out, "calibration": cal, "rate": rate}, "\n".join(lines))
+
+
+def cmd_size(args) -> int:
+    repo, issue = _item(args)
+    n = issue["number"]
+    size = None if args.size == "NONE" else args.size
+    body = issue.get("body") or ""
+    if P.item_size(body) == size:
+        return _emit(args, {"repo": repo, "number": n, "size": size, "changed": False},
+                     "%s#%d is already size %s" % (repo, n, size or "not set"))
+    _write_body(repo, n, P.set_item_size(body, size))
+    _comment(repo, n, "size", "Size: %s." % (size or "not set"))
+    _remember(repo, issue)
+    return _emit(args, {"repo": repo, "number": n, "size": size, "changed": True},
+                 "%s#%d is size %s" % (repo, n, size or "not set"))

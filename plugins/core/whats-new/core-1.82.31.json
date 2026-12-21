@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.31"
+   },
+   "date": "2026-12-18",
+   "note": "A stop call that fails or is refused no longer counts as the session stopping its own heavy job, so a job lost right after it is still rerun."
+  }
+ ]
+}

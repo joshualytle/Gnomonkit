@@ -305,3 +305,13 @@ def test_dispatch_script_is_found_next_to_core_in_a_checkout(monkeypatch):
     monkeypatch.delenv("GNOMONKIT_DISPATCH_SCRIPT", raising=False)
     found = _plans.dispatch_script()
     assert found and found.endswith(os.path.join("session-dispatch", "dispatch.py"))
+
+
+def test_plan_show_marks_an_item_labelled_urgent(gh, capsys):
+    make_plan(capsys)
+    calm, hot = new_item(capsys, "calm", "sample"), new_item(capsys, "hot", "sample")
+    d = gh.load()
+    d["repos"][REPO]["issues"][str(hot)]["labels"].append({"name": "Urgent"})
+    gh.save(d)
+    p = show(capsys)
+    assert item(p, hot)["urgent"] is True and item(p, calm)["urgent"] is False

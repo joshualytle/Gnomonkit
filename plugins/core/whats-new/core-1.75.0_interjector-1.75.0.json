@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.75.0",
+    "interjector": "1.75.0"
+   },
+   "date": "2026-12-05",
+   "note": "A folder permissions monitor now finds every project a session cannot start in because a permission is missing, reports it daily as broken while work waits behind it, and lets you mark a folder left untrusted on purpose as ignored.",
+   "attention": "behaviour-change"
+  }
+ ]
+}

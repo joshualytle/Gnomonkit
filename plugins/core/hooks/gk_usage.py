@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import sys
 import time
@@ -50,6 +51,213 @@ def gnomonkit_home() -> str:
 
 def alloc_path() -> str:
     return os.path.join(gnomonkit_home(), "usage-allocation.toml")
+
+
+def orders_path() -> str:
+    return os.path.join(gnomonkit_home(), "usage-orders.json")
+
+
+def orders() -> dict:
+    """The owner's switch "the orchestrator may change usage limits on my order":
+    {"on": bool, "set": bool, "project": str, "session": str, "seen": [audit ids]}.
+
+    On is the baseline: with no file, the session holding the orchestrator role may carry out the owner's limit
+    orders. The file exists once the owner used the board switch: `on` false turns it off. `project` names the
+    orchestrator project when the owner picked one there; `session` is an older file's one named session, read
+    now only to find its project. `seen` holds the loosening changes the owner has seen. A file that exists but
+    can't be read is off (it may have been the owner's off). Only the board route writes it."""
+    base = {"on": True, "set": False, "project": "", "session": "", "seen": []}
+    try:
+        with open(orders_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except FileNotFoundError:
+        return base
+    except Exception:  # noqa: BLE001
+        return dict(base, on=False, set=True)
+    if not isinstance(d, dict):
+        return dict(base, on=False, set=True)
+    seen = [str(x) for x in d.get("seen") or [] if isinstance(x, (str, int))] if isinstance(d.get("seen"), list) else []
+    return {"on": d.get("on") is True, "set": True, "project": str(d.get("project") or "").strip(),
+            "session": str(d.get("session") or "").strip(), "seen": seen}
+
+
+# ---- the orchestrator role ---------------------------------------------------------------------
+# Who may carry out the owner's limit orders without the owner: the live primary session of the orchestrator
+# project, found by role and project folder in session-dispatch's records ($GNOMONKIT_HOME/dispatch/roles.json),
+# never by a stored session id, so a replaced primary (handoff, spawn --replace) keeps it. The orchestrator
+# project is the owner's pick on the board (usage-orders.json) when there is one, else the one project the
+# orchestration grants let start and message other projects' sessions (gk_grants.orchestrator_from_grants).
+# Agents can write neither: the grants guard protects both, the records and the usage log. Nothing an agent can
+# write (the profile, an environment variable, who reports to whom) names it; those only feed the board's
+# suggestion.
+
+
+def _grants():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import gk_grants
+    return gk_grants
+
+
+def _home_of(p: str) -> str:
+    G = _grants()
+    return G.norm(G.worktree_home(G.resolve(p)))
+
+
+def _same_project(a: str, b: str) -> bool:
+    """The same project folder, by full normalised path (a worktree counts as its project). A bare folder name
+    never matches: two projects may share one."""
+    if not a or not b:
+        return False
+    if not os.path.isabs(os.path.expanduser(a)) or not os.path.isabs(os.path.expanduser(b)):
+        return False
+    return _home_of(a) == _home_of(b)
+
+
+def _live_primary(rec) -> bool:
+    return isinstance(rec, dict) and rec.get("role") == "primary" and not rec.get("retired") and not rec.get("stopped")
+
+
+def _rec_of(store: dict, ids) -> dict | None:
+    ids = [str(i) for i in ids if i]
+    for i in ids:
+        if i in store:
+            return store[i]
+    for rec in store.values():
+        if rec.get("sessionId") and str(rec["sessionId"]) in ids:
+            return rec
+    return None
+
+
+def orchestrator_project(store: dict | None = None) -> tuple:
+    """(project, source): the project the owner picked on the board, source "board" (an older switch file's
+    named session is read as that session's recorded project); else the one project the orchestration grants
+    name, source "grants"; else ("", None): no session holds the role, and orchestrator_unknown() says why."""
+    return _grants().orchestrator_project(store)       # gk_grants holds the one definition
+
+
+def orchestrator_unknown() -> str:
+    """Why no orchestrator project is known, in plain words, when orchestrator_project() found none."""
+    why = _grants().orchestrator_from_grants()[1]
+    o = orders()
+    if o["session"] and not o["project"]:
+        return "the session the board named is no longer on record, and " + why
+    return why
+
+
+def orchestrator_candidates() -> list:
+    """With no pick, the projects the grants let start and message other projects' sessions when there is not
+    exactly one: the board offers each as a one-tap pick. [] when the grants name none."""
+    if orchestrator_project()[0]:
+        return []
+    return _grants().grant_candidates()
+
+
+SOURCE_WHY = {"board": "the owner picked that project on the board",
+              "grants": "the orchestration grants name that project as the one that starts and messages the others"}
+
+
+def suggested_project(store: dict | None = None) -> str:
+    """For the board's pick only, never for the role: the one project other projects' live primaries are
+    recorded as reporting to, else ""."""
+    store = _grants().roles_store() if store is None else store
+    found = {}
+    for rec in store.values():
+        if not _live_primary(rec) or not rec.get("orchestrator_id"):
+            continue
+        orch = _rec_of(store, [rec["orchestrator_id"]])
+        if orch and orch.get("project") and not _same_project(str(rec.get("project") or ""), str(orch["project"])):
+            found.setdefault(_home_of(str(orch["project"])), str(orch["project"]))
+    return next(iter(found.values())) if len(found) == 1 else ""
+
+
+def orchestrator_name(project: str, store: dict | None = None) -> str:
+    """The name of the newest live primary recorded for `project`, or ""."""
+    store = _grants().roles_store() if store is None else store
+    rows = [r for r in store.values() if _live_primary(r) and _same_project(str(r.get("project") or ""), project)]
+    rows.sort(key=lambda r: str(r.get("started") or ""), reverse=True)
+    return str(rows[0].get("name") or "") if rows else ""
+
+
+def orchestrator(session_id, store: dict | None = None, entries=None, switch: bool = True) -> dict:
+    """Whether `session_id` holds the orchestrator role: {"ok", "why", "project", "name", "source"}.
+    `why` is "" when ok, else "off" (the owner's switch), "no-project" (no orchestrator project is known),
+    "no-session" (no session id), or "not-orchestrator" (the caller is a sub, another project's primary or a
+    session dispatch did not start). `entries` (the session listing) is fetched only when the id is not on a
+    record directly. `switch=False` decides by role alone (grant orders: the owner's usage-orders switch is
+    about usage limits and does not gate them)."""
+    G = _grants()
+    store = G.roles_store() if store is None else store
+    project, source = orchestrator_project(store)
+    out = {"ok": False, "why": "", "project": project, "name": orchestrator_name(project, store) if project else "",
+           "source": source}
+    if switch and not orders()["on"]:
+        out["why"] = "off"
+        return out
+    if not project:
+        out["why"], out["unknown"] = "no-project", orchestrator_unknown()
+        return out
+    sid = str(session_id or "").strip()
+    if not sid:
+        out["why"] = "no-session"
+        return out
+    if entries is None and _rec_of(store, [sid]) is None:
+        entries = G.runtime_sessions() or []               # never the GNOMONKIT_CLAUDE_CMD override
+    if not G.holds_orchestrator(sid, store, entries):
+        out["why"] = "not-orchestrator"
+        return out
+    out["ok"] = True
+    return out
+
+
+def ordered_by_owner(session_id) -> bool:
+    """True when the owner's switch is on and `session_id` holds the orchestrator role."""
+    return orchestrator(session_id)["ok"]
+
+
+def refusal(o: dict) -> str:
+    """Why a session may not change a limit on the owner's order, and what the agent does instead. Never sends
+    the owner to a terminal, and never asks them to switch anything on."""
+    who = ("%s (the primary of %s)" % (o["name"], o["project"]) if o.get("name")
+           else "the primary session of %s" % o["project"] if o.get("project") else "")
+    if o["why"] == "off":
+        return ("The owner switched the orchestrator's limit orders off on the board (Usage limits, on the phone). "
+                "Tell the owner in chat that the limit was not set for that reason; the owner sets limits on that "
+                "form.")
+    if o["why"] == "no-project":
+        return ("No orchestrator project is known: %s. Tell the owner once in chat that the limit was not set and "
+                "why; the owner can pick the orchestrator project on the board (Usage limits, on the phone). Never "
+                "hand them a command line." % (o.get("unknown") or orchestrator_unknown()))
+    if o["why"] == "no-session":
+        return ("This call carries no session id, so the orchestrator role can't be checked. Report the order to "
+                "the orchestrator session (session-dispatch's `say`).")
+    return ("Only the orchestrator session%s may change usage limits on the owner's order. Report the order to "
+            "it (session-dispatch's `say`), not to the owner." % ((", " + who) if who else ""))
+
+
+def change_kind(event: str, old, new) -> str:
+    """"tighten" or "loosen" for a limit change, as the board's flag reads it (a loosening by the
+    orchestrator is flagged until the owner has seen it). Raising or removing a stop
+    line or a share, a lift, raising the budget, changing its unit or setting it to 0 loosen; the rest tighten."""
+    if event == "lift":
+        return "loosen" if not old else "tighten"
+    if event in ("ceiling", "allow"):
+        if new is None:
+            return "loosen" if old is not None else "tighten"
+        return "tighten" if old is None or new <= old else "loosen"
+    if event == "budget":
+        if not isinstance(new, dict):
+            return "loosen" if old else "tighten"
+        if new.get("weekly") == 0:
+            return "tighten" if isinstance(old, dict) and old.get("weekly") == 0 else "loosen"
+        if not isinstance(old, dict) or old.get("weekly") == 0:
+            return "tighten"
+        if old.get("unit") != new.get("unit"):
+            return "loosen"
+        nums = [isinstance(x, (int, float)) and not isinstance(x, bool) and x == x for x in
+                (new.get("weekly"), old.get("weekly"))]
+        return "tighten" if all(nums) and new["weekly"] <= old["weekly"] else "loosen"
+    return "loosen"
 
 
 def cache_path() -> str:
@@ -116,9 +324,24 @@ def utc_text(t: float) -> str:
 
 
 # ---- the plan meter ----------------------------------------------------------------------------
+def _planmeter():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import gk_planmeter
+    return gk_planmeter
+
+
+def meter_trusted(meter: dict | None, kind: str = "seven_day") -> dict | None:
+    """The reading of `kind` when it can be acted on (a stop, a hold, a block), else None: no reading, or one
+    the writer marks untrusted (gk_planmeter.trust: readings that disagree, or a frozen percent)."""
+    r = (meter or {}).get(kind)
+    return r if r and not r.get("untrusted") else None
+
+
 def read_meter(now: float | None = None, path: str | None = None) -> dict:
-    """{kind: {"pct", "resets", "at"}} for each window the meter file holds a live reading of (its reset
-    still ahead); {} for a missing, unreadable or malformed file. Kinds: five_hour, seven_day."""
+    """{kind: {"pct", "resets", "at", "untrusted"}} for each window the meter file holds a live reading of (its
+    reset still ahead); {} for a missing, unreadable or malformed file. Kinds: five_hour, seven_day.
+    "untrusted" is "" or why the reading can't be acted on (gk_planmeter.trust); see meter_trusted()."""
     now = time.time() if now is None else now
     try:
         with open(path or meter_path(), encoding="utf-8") as fh:
@@ -136,7 +359,11 @@ def read_meter(now: float | None = None, path: str | None = None) -> dict:
         if not (_num(pct) and pct >= 0) or resets is None or resets <= now:
             continue
         resets = round(resets / 60) * 60.0      # one window, whatever seconds a response stamps on it
-        out[r["kind"]] = {"pct": float(pct), "resets": resets, "at": at}
+        try:
+            why = _planmeter().trust(r)
+        except Exception:  # noqa: BLE001 - a reading whose trust can't be judged is not acted on
+            why = "its trust could not be judged"
+        out[r["kind"]] = {"pct": float(pct), "resets": resets, "at": at, "untrusted": why}
     return out
 
 
@@ -202,7 +429,8 @@ class Alloc:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """A real, finite number: NaN and infinity compare oddly, so neither ever counts as an amount."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def check(data) -> list:
@@ -217,7 +445,7 @@ def check(data) -> list:
         problems.append("[budget] is not a table")
     else:
         if "weekly" in b and not (_num(b["weekly"]) and b["weekly"] >= 0):
-            problems.append("budget.weekly must be a number, 0 or more")
+            problems.append("budget.weekly must be a finite number, 0 or more")
         if b.get("unit", "usd") not in UNITS:
             problems.append("budget.unit must be one of %s" % ", ".join(UNITS))
         elif b.get("unit") == "plan" and _num(b.get("weekly")) and b["weekly"] > 100:
@@ -242,11 +470,86 @@ def check(data) -> list:
         total += p["share"]
     if total > 100 + 1e-9:
         problems.append("the shares add up to %g%%, more than 100" % total)
+    problems += check_ceilings(data)
     lifts = data.get("lift", [])
     if not isinstance(lifts, list) or any(not isinstance(x, dict) or not isinstance(x.get("folder"), str)
                                           or not isinstance(x.get("week"), str) for x in lifts):
         problems.append("lift must be an array of tables with folder and week")
     return problems
+
+
+CEILING_WARN_POINTS = 5     # the usage watch warns this many points under a ceiling (ceilings.warn_points)
+
+
+def check_ceilings(data: dict) -> list:
+    """Problems with the usage watch's ceilings: `[ceilings] all` and `warn_points`, and `[[ceiling]]` entries
+    (folder, at). A ceiling is a percent of the plan's 7-day window; the interjector's usage watch reads them."""
+    problems = []
+    table = data.get("ceilings", {})
+    if not isinstance(table, dict):
+        return ["[ceilings] is not a table"]
+    if "all" in table and not (_num(table["all"]) and 0 < table["all"] <= 100):
+        problems.append("ceilings.all must be a percent above 0, at most 100")
+    if "warn_points" in table and not (_num(table["warn_points"]) and 0 <= table["warn_points"] < 100):
+        problems.append("ceilings.warn_points must be a number from 0 to under 100")
+    entries = data.get("ceiling", [])
+    if not isinstance(entries, list):
+        return problems + ["ceiling must be an array of tables ([[ceiling]])"]
+    seen = set()
+    for i, c in enumerate(entries, 1):
+        if not isinstance(c, dict) or not isinstance(c.get("folder"), str) or not os.path.isabs(
+                os.path.expanduser(c.get("folder") or "")):
+            problems.append("ceiling %d: folder must be an absolute path" % i)
+            continue
+        if not (_num(c.get("at")) and 0 < c["at"] <= 100):
+            problems.append("ceiling %d: at must be a percent above 0, at most 100" % i)
+        if norm(c["folder"]) in seen:
+            problems.append("ceiling %d: %s is listed twice" % (i, c["folder"]))
+        seen.add(norm(c["folder"]))
+    return problems
+
+
+def ceilings(alloc: "Alloc") -> dict:
+    """{"all", "warn_points", "projects": [{"folder", "at"}]} from a loaded allocation file (empty when it is
+    missing or not ok)."""
+    data = alloc.data if alloc.ok else {}
+    table = data.get("ceilings") or {}
+    return {"all": table.get("all"), "warn_points": table.get("warn_points", CEILING_WARN_POINTS),
+            "projects": [dict(c) for c in data.get("ceiling") or []]}
+
+
+def ceiling_level(pct: float, at: float, warn_points: float) -> str:
+    """The usage watch's level for a reading against one ceiling: stop, warn or ok."""
+    return "stop" if pct >= at else "warn" if pct >= at - warn_points else "ok"
+
+
+def stop_line_for(cwd: str, c: dict) -> float | None:
+    """The stop line that applies to work in `cwd`, as the usage watch reads it: the worktree's project, its own
+    line (the longest project folder that holds it) and the line for every project, the lower of the two; None
+    when neither is set. `c` is ceilings()'s shape."""
+    G = _grants()
+    p = G.norm(G.worktree_home(G.resolve(cwd))) if cwd else ""
+    own, best = None, -1
+    for x in c.get("projects") or []:
+        f = G.norm(str(x.get("folder") or ""))
+        if p and (p == f or G._under(p, f)) and len(f) > best and _num(x.get("at")):
+            own, best = float(x["at"]), len(f)
+    found = [v for v in (own, c.get("all")) if _num(v)]
+    return float(min(found)) if found else None
+
+
+def usage_stop_holds(cwd: str, alloc: "Alloc | None" = None, meter: dict | None = None) -> str:
+    """Why a usage stop still holds for work in `cwd` ("" when none does): the plan's 7-day reading is at or over
+    the stop line for it (stop_line_for). No reading or no line: no hold. The queue's rerun and the board's
+    rerun offer both read this one rule. Read errors are no reading (read_meter, load); a fault in the code raises."""
+    meter = read_meter() if meter is None else meter
+    pct = (meter_trusted(meter) or {}).get("pct")
+    if pct is None:                      # no reading, or one that can't be trusted: no hold
+        return ""
+    at = stop_line_for(cwd, ceilings(load() if alloc is None else alloc))
+    if at is not None and pct >= at:
+        return "the plan's 7-day reading (%g%%) is at or over its stop line (%g%%)" % (pct, at)
+    return ""
 
 
 def parse_toml(text: str) -> dict:
@@ -506,7 +809,7 @@ def _plan(state: dict, meter: dict, source: str) -> None:
     dollar are kept for later. Without one: the dollars counted times the last percent per dollar, or None
     (nothing known, so nothing is limited)."""
     carry = state.setdefault("carry", {})
-    if source == "meter":
+    if source == "meter" and meter_trusted(meter):
         pct = meter["seven_day"]["pct"]
         carry["reset"] = state["end"]
         usd = all_usd(state)

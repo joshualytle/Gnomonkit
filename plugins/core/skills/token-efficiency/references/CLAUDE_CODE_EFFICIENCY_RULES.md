@@ -11,9 +11,11 @@
 
 **Claude re-reads the entire conversation on every message.** Message 1 is
 cheap. Message 30 means Claude re-processes 29 previous exchanges before
-it even starts thinking about your new question. One developer measured
-that **~98.5% of tokens in a long session were spent re-reading history;
-only ~1.5% produced new output.**
+it even starts thinking about your new question. Anthropic's Claude Code
+documentation puts it plainly: **token costs scale with context size**, and
+Claude Code sends the full conversation with every request, so a one-line
+question in a session open all day still draws usage for the whole
+conversation ([Manage costs effectively](https://code.claude.com/docs/en/costs)).
 
 Every rule below works because it either:
 
@@ -64,8 +66,8 @@ context passes it:
    session-dispatch (`dispatch.py handoff <this folder> --file <handoff>
    --retire <your own id>`), after telling the user its name. Never ask
    the user to `/compact` or to start a session: starting it is the
-   agent's job. The one exception: a primary whose running subs report to
-   its name may carry on into compaction until they have reported.
+   agent's job. Running subs are no reason to
+   wait: the handoff moves them to the new session and tells each one.
 
 The `context_watch` hook says so when the budget is crossed, and again
 every further 100k, with the exact handoff line. It also says so when you are over budget and the

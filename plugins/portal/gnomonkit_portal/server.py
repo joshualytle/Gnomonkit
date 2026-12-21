@@ -172,6 +172,8 @@ class Config:
     collector: Path | None = None
     max_connections: int = MAX_CONNECTIONS
     work_file: Path | None = None         # None: core's summary under $GNOMONKIT_HOME (paths.work_file)
+    orchlog_dir: Path | None = None       # None: core's work logs under $GNOMONKIT_HOME (paths.orchlog_dir)
+    accomplished_file: Path | None = None # None: core's accomplishments file (paths.accomplished_file)
 
 
 def _scalar(v):
@@ -277,6 +279,9 @@ class State:
         v = view.work_view(data or {}, self.cfg.hide_titles)
         if not isinstance(data, dict):
             v["empty"] = True
+        v["log"] = view.orchlog_view(self.cfg.orchlog_dir or paths.orchlog_dir(), self.cfg.hide_titles)
+        v["accomplished"] = view.accomplished_view(
+            paths.read_json(self.cfg.accomplished_file or paths.accomplished_file(), None), self.cfg.hide_titles)
         return v
 
     def status(self) -> dict:

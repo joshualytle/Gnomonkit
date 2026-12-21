@@ -1,0 +1,29 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.29",
+    "interjector": "1.80.40"
+   },
+   "date": "2026-12-18",
+   "note": "While you play, the processes agent sessions start by themselves drop to low priority and keep off a set of cores left to the game, and go back when play ends."
+  },
+  {
+   "versions": {
+    "core": "1.82.29",
+    "interjector": "1.80.40"
+   },
+   "date": "2026-12-18",
+   "note": "The game throttle's settings accept their own defaults, so -1 for the automatic core count and the full never-touch list can be written to a profile."
+  },
+  {
+   "versions": {
+    "core": "1.82.30",
+    "interjector": "1.80.41"
+   },
+   "date": "2026-12-18",
+   "note": "A heavy job that its own session stops (it stops the background task the job runs in) is no longer put back in line by the orchestrator's tick; a job lost to low memory, a crash or a timeout still is."
+  }
+ ]
+}

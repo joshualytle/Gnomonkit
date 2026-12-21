@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.1"
+   },
+   "date": "2026-12-07",
+   "note": "The journal reminder now counts time a session was busy, and skips idle, waiting and paused sessions."
+  }
+ ]
+}

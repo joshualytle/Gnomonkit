@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "interjector": "1.80.63"
+   },
+   "date": "2026-12-19",
+   "note": "The session-dispatch skill now says the detached watcher needs one message grant from Gnomonkit's dispatch folder to the orchestrator's project, with the exact line to add it."
+  }
+ ]
+}

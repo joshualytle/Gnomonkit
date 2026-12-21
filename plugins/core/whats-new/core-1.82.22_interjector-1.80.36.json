@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.22",
+    "interjector": "1.80.36"
+   },
+   "date": "2026-12-14",
+   "note": "While the user plays, the job queue runs one heavy job at a time at below-normal priority and holds anything that draws on the screen or the GPU, a game is no longer trimmed when game mode starts, and a busy virtual machine is measured from the hypervisor's CPU counters, reported by name and capped by a command the user sets until play ends."
+  }
+ ]
+}

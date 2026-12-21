@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.25",
+    "interjector": "1.80.38"
+   },
+   "date": "2026-12-15",
+   "note": "Each project can get a reserved monthly share of the hosted CI minutes: past it, new hosted runs there are refused, so one project can no longer use up the whole allowance."
+  }
+ ]
+}

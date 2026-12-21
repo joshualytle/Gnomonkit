@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "entries": [
+  {
+   "versions": {
+    "core": "1.82.18"
+   },
+   "date": "2026-12-14",
+   "note": "A project allowed to use CI runners can register a runner on another machine over ssh and run workflows of its own repository when its folder name differs, and a comment or commit message that mentions a CI command is no longer refused."
+  }
+ ]
+}

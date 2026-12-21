@@ -47,6 +47,16 @@ def work_file() -> Path:
     return gnomonkit_home() / "work" / "items.json"
 
 
+def orchlog_dir() -> Path:
+    """core's `gnomonkit orch` work logs, one <project>.jsonl each (docs/ORCH-LOG.md)."""
+    return gnomonkit_home() / "orchlog"
+
+
+def accomplished_file() -> Path:
+    """core's accomplishments file (`gnomonkit journal accomplished`; the journal tick rewrites it)."""
+    return gnomonkit_home() / "journal" / "accomplished.json"
+
+
 def claude_home() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 

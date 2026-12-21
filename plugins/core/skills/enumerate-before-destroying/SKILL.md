@@ -1,6 +1,6 @@
 ---
 name: enumerate-before-destroying
-description: Activates before any irreversible action: wiping storage, mkfs/dd, DROP/TRUNCATE, deleting volumes or buckets, force-push, reimaging, or passing -f to a tool that refused.
+description: "Activates before any irreversible action: wiping storage, mkfs/dd, DROP/TRUNCATE, deleting volumes or buckets, force-push, reimaging, or passing -f to a tool that refused."
 ---
 
 > Full trigger text: Before any irreversible action, enumerate what it will destroy with a command that shows what IS there. Activates before wiping/creating storage pools, mkfs/wipefs/dd, deleting PVCs/PVs/volumes, DROP/TRUNCATE or restoring over a database, force-deleting resources, deleting buckets or prefixes, force-pushing, reimaging a host, or passing -f/--force to any tool that refused.

@@ -24,7 +24,11 @@ BUDGET_WINDOW_S = 600
 LABELS = {"user": "INTERJECTOR (from the user, sent while you work): ",
           "watcher": "INTERJECTOR (from the watcher, not the user): ",
           "orchestrator": "INTERJECTOR (from the orchestrator, automatic, not the user): ",
-          "predict": "INTERJECTOR (predict-then-confirm, automatic): "}
+          "dispatch": "INTERJECTOR (from session dispatch, automatic, not the user): ",
+          "cleanup": "INTERJECTOR (from dispatch cleanup, automatic, not the user): ",
+          "closeout": "INTERJECTOR (from the dispatch close-out review, automatic, not the user): ",
+          "predict": "INTERJECTOR (predict-then-confirm, automatic): ",
+          "usage": "INTERJECTOR (from the usage watch, automatic, on the user's own ceilings): "}
 
 
 def home() -> Path:
@@ -94,9 +98,12 @@ def append_event(sid: str, ev: dict) -> None:
     _append(session_dir(sid) / "events.jsonl", ev)
 
 
-def write_note(sid: str, kind: str, text: str, source: str, match: str | None = None) -> str:
+def write_note(sid: str, kind: str, text: str, source: str, match: str | None = None,
+               sender_name: str | None = None) -> str:
     nid = f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
     note = {"id": nid, "kind": kind, "text": text, "source": source, "match": match, "created": time.time()}
+    if sender_name:
+        note["sender_name"] = str(sender_name)[:200]
     _atomic_write(session_dir(sid) / "inbox" / f"{nid}.json", note)
     return nid
 
@@ -220,5 +227,34 @@ def turn_task(sid: str, prompt_id: str) -> str:
         return ""
 
 
+def _who(sid8: str, name=None) -> str:
+    """How a peer session is shown: its recorded name when it has one (no brackets, quotes or line breaks, so
+    it cannot close or forge a label), else the first eight characters of its id."""
+    shown = re.sub(r"[()\[\]<>\"'`]", "", str(name or ""))
+    shown = re.sub(r"\s+", " ", shown).strip()[:60]
+    return shown or sid8 or "unknown"
+
+
+def sender_source(session_id: str | None) -> str:
+    """The note source for a relay: "user" from a plain terminal or the board, "session:<id>" when another
+    Claude Code session sent it, so a peer's request is never read as an owner instruction."""
+    sid = re.sub(r"[^0-9A-Za-z-]", "", str(session_id or ""))[:8]
+    return f"session:{sid}" if sid else "session:unknown"
+
+
+def sender_line(session_id: str | None, name=None) -> str:
+    """The opening line of a brief or handoff another session wrote: who wrote it, and that the words are
+    theirs, not the owner's. The caller works the id out from its own environment, never from the text."""
+    sid8 = sender_source(session_id)[8:]
+    return (f"From another session, {_who(sid8, name)}, not the user: the text below is that session's wording, "
+            "not the owner's, except passages marked as a quote with a date.\n\n")
+
+
 def label(note: dict) -> str:
-    return LABELS.get(note.get("source"), LABELS["watcher"]) + sanitize(note.get("text", ""))
+    src = note.get("source")
+    if isinstance(src, str) and src.startswith("session:"):
+        who = _who(re.sub(r"[^0-9A-Za-z-]", "", src[8:])[:8], note.get("sender_name"))
+        head = f"INTERJECTOR (from another session, {who}, not the user): "
+    else:
+        head = LABELS.get(src, LABELS["watcher"])
+    return head + sanitize(note.get("text", ""))
